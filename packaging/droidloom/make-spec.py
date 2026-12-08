@@ -20,6 +20,9 @@ FEDORA_REQUIRES = ("glibc >= 2.39, libgcc, mesa-libgbm, libdrm, libwayland-clien
                    "kmod, tar, zstd")
 FEDORA_RECOMMENDS = "wireplumber, mesa-vulkan-drivers"
 SUFFIX = ".gts9p"
+# The runtime carries the port's patched programs: its own revision, raised
+# whenever packaging/droidloom/patches changes (2: host-wake-alarms choice).
+RUNTIME_SUFFIX = ".gts9p2"
 OVERRIDES = "/work/overrides"
 
 
@@ -73,7 +76,7 @@ def main(archive):
     licenses = " AND ".join(info.get("license", ["GPL-3.0-or-later"]))
     print(f"""Name: {name}
 Version: {version}
-Release: {release}{SUFFIX}
+Release: {release}{RUNTIME_SUFFIX if name == "droidloom-runtime" else SUFFIX}
 Summary: {description}
 License: {licenses}
 URL: https://github.com/denialwm/droidloom

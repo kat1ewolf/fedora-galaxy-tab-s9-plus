@@ -33,7 +33,7 @@ podman run --rm -v "$work/src:/src:Z" -v "$out:/out:Z" \
 	cd /src
 	cargo build --locked --release -p droidloom-supervisor -p droidloom-package-support \
 		-p droidloom-applications
-	cargo test --locked --release -p droidloom-supervisor host_gpu
+	cargo test --locked --release -p droidloom-supervisor --lib -- host_gpu identity
 	install -Dm755 -t /out/usr/bin target/release/droidloomd target/release/droidloomctl \
 		target/release/droidloom-supervisor target/release/droidloom-applications
 	install -Dm755 target/release/droidloom-package-helper /out/usr/lib/droidloom/droidloom-package-helper

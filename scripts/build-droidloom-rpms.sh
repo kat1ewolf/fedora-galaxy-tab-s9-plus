@@ -21,7 +21,9 @@
 #
 # The pacman packages are checked against the SHA-256 sums in the signed-off
 # package database of the release (denialwm.github.io/droidloom/aarch64).
-# RPMs land in work/build/out/droidloom-rpms, with release "<upstream>.gts9p".
+# RPMs land in work/build/out/droidloom-rpms, with release "<upstream>.gts9p"
+# (the runtime: make-spec.py's RUNTIME_SUFFIX).  DROIDLOOM_ONLY=runtime
+# rebuilds only the packages whose file name matches.
 set -euo pipefail
 
 port=$(cd "$(dirname "$0")/../.." && pwd)
@@ -57,10 +59,10 @@ if [ -n "${1:-}" ]; then
 else
 	echo "warning: no patched programs given; Android will not find this tablet's GPU" >&2
 fi
-podman run --rm -v "$work:/work:Z" -v "$out:/out:Z" "$image" bash -euo pipefail -c '
+podman run --rm -e DROIDLOOM_ONLY="${DROIDLOOM_ONLY:-}" -v "$work:/work:Z" -v "$out:/out:Z" "$image" bash -euo pipefail -c '
 	dnf -q -y install rpm-build bsdtar python3 >/dev/null
 	cd /work
-	for pkg in $(awk "{print \$2}" SHA256SUMS); do
+	for pkg in $(awk "{print \$2}" SHA256SUMS | grep -E "${DROIDLOOM_ONLY:-.}"); do
 		python3 -I make-spec.py "/work/$pkg" > /tmp/spec
 		rpmbuild -bb --target aarch64 --define "_topdir /tmp/rpm" \
 			--define "_rpmdir /out" --define "_build_id_links none" \

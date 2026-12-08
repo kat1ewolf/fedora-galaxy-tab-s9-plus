@@ -1,0 +1,47 @@
+diff --git a/runtime/droidloom-supervisor/src/identity.rs b/runtime/droidloom-supervisor/src/identity.rs
+index bca7f7a..b0eae87 100644
+--- a/runtime/droidloom-supervisor/src/identity.rs
++++ b/runtime/droidloom-supervisor/src/identity.rs
+@@ -56,9 +56,26 @@ pub(crate) fn host() -> Identity {
+         .and_then(|info| machine_info(info, "CHASSIS"))
+         .or_else(|| read(DEVICE_TREE_CHASSIS).and_then(|chassis| value(&chassis)))
+         .or_else(|| read(DMI_CHASSIS).and_then(|number| dmi_chassis(&number)));
++    let chassis = wake_alarms(chassis, read(HOST_WAKE_ALARMS).as_deref());
+     Identity { model, maker, name, chassis }
+ }
+ 
++/// Galaxy Tab S9+ port: whether every Android alarm may wake a phone or
++/// tablet host.  Under a desktop that gives Android no display power hint
++/// (GNOME), the host does not suspend again after such a wake, so by default
++/// a handset or tablet is reported as `<chassis>-alarm-clocks`: Android then
++/// lets only alarm clocks wake it, as on a computer.  `all` in this file (an
++/// administrator's choice, Galaxy Companion's setting) restores every alarm.
++const HOST_WAKE_ALARMS: &str = "/etc/droidloom/host-wake-alarms";
++
++fn wake_alarms(chassis: Option<String>, choice: Option<&str>) -> Option<String> {
++    match chassis {
++        Some(kind) if (kind == "handset" || kind == "tablet")
++            && choice.map(str::trim) != Some("all") => Some(format!("{kind}-alarm-clocks")),
++        other => other,
++    }
++}
++
+ /// The SMBIOS chassis types that are phones and tablets. Laptops, convertibles
+ /// and detachables stay unnamed: they are computers.
+ fn dmi_chassis(number: &str) -> Option<String> {
+@@ -158,6 +175,15 @@ fn value(text: &str) -> Option<String> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn tablet_alarms_wake_only_when_chosen() {
++        let tablet = Some("tablet".to_owned());
++        assert_eq!(wake_alarms(tablet.clone(), None), Some("tablet-alarm-clocks".to_owned()));
++        assert_eq!(wake_alarms(tablet.clone(), Some("all\n")), tablet);
++        assert_eq!(wake_alarms(Some("laptop".to_owned()), None), Some("laptop".to_owned()));
++        assert_eq!(wake_alarms(None, None), None);
++    }
++
+     #[test]
+     fn device_tree_model_is_cleaned() {
+         assert_eq!(value("OnePlus 12R\0").as_deref(), Some("OnePlus 12R"));
