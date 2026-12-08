@@ -214,6 +214,17 @@ undock/dock for about a minute after resume (seen before). A big drop means
 the cause is among these, to be narrowed down night by night; no change
 rules all four out.
 
+Result: no drain figure. The tablet slept only 9, 5 and 6 minutes; each
+time the PMIC RTC alarm (IRQ 21) woke it, and it stayed awake for hours at
+1–1.4 A until the battery ran out at about 05:00. The cause was Droidloom,
+started at login, letting Android alarms wake a "tablet" host, with no
+display power hint under GNOME to send it back to sleep, and GNOME's
+battery auto-suspend off. Useful all the same: with the four rails off the
+tablet went through three sleeps and resumes without trouble, and one of
+them spent 525 s of 528 s in CXSD. Galaxy Companion now keeps Android from
+starting at login and from waking the tablet except for alarm clocks (both
+choices, both off by default); the test is repeated the next night.
+
 ### The gauge is the limit
 
 The 2026-11-30 series slept three times for 3 h each, two sleeps on one boot
