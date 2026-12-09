@@ -225,6 +225,21 @@ them spent 525 s of 528 s in CXSD. Galaxy Companion now keeps Android from
 starting at login and from waking the tablet except for alarm clocks (both
 choices, both off by default); the test is repeated the next night.
 
+**Repeat, 2026-12-08 15:02–22:50 (7 h 48 min), same four rails off:** raw
+SOC 9613 → 7525, about 1.05 %/h (~105 mA), no better than the baseline. Not
+a clean test: **CXSD, AOSD and DDR stayed at 0** for that whole boot, with
+every `gts9p-sleep-power` fix applied; the ADSP slept only ~4 790 s of the
+~28 000 s. Straight after, two 60 s timed sleeps (rails off, then none)
+each spent 60 s in CXSD with the ADSP asleep, so the rails were not the
+cause: something in that session kept the ADSP awake and later let go (a
+PipeWire capture stream with no client was seen briefly; unconfirmed). It
+does confirm the earlier finding from the other side: with no CX collapse
+at all the drain is the same, so the missing ~80 mA is outside the SoC.
+
+The sleep log hook should flag a sleep without CXSD, and a USB-C power
+meter between charger and tablet (battery held at the charge limit) would
+measure each candidate in minutes, in sleep, instead of one per night.
+
 ### The gauge is the limit
 
 The 2026-11-30 series slept three times for 3 h each, two sleeps on one boot
