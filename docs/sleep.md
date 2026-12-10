@@ -263,6 +263,13 @@ entry`): some rail needs more than LPM's current in sleep. Since Android
 keeps its enabled LDOs in HPM too, it is not a difference worth chasing;
 the switch stays, off.
 
+**Speaker amplifiers in reset (night of 2026-12-09/10).** The four
+cs35l45 are unbound for one 10 h sleep (unbinding holds them in reset).
+They cannot be bound again while the system runs: a live unbind and bind
+fails with `-EINVAL` applying their pin setting, and after a sleep 6-0030
+timed out waiting for its OTP boot; so the test ends in a reboot, and a
+sleep hook that unbinds and rebinds around each sleep is not possible.
+
 ### The gauge is the limit
 
 The 2026-11-30 series slept three times for 3 h each, two sleeps on one boot
