@@ -240,6 +240,22 @@ The sleep log hook should flag a sleep without CXSD, and a USB-C power
 meter between charger and tablet (battery held at the charge limit) would
 measure each candidate in minutes, in sleep, instead of one per night.
 
+**Two 9 h sleeps on one boot, 2026-12-08/09** (`gts9p-sleep-ab`, a
+diagnostic: a 60 s CXSD check first, `systemctl suspend` with the RTC set,
+the drain read 10 minutes after waking so the gauge has caught up):
+
+| Sleep | Rails off in sleep | Drain | CXSD | ADSP asleep |
+|---|---|---|---|---|
+| 1 | l16b, l13b, l10b, l5b | ~85 mA | 32 400 / 32 405 s | throughout |
+| 2 | none (baseline) | ~82 mA | 32 399 / 32 404 s | throughout |
+
+**Ruled out:** l16b, l10b (VA micbias), l5b (eUSB repeater), and l13b with
+everything on it, the Wacom digitiser and the panel VCI. Both sleeps were
+clean, so this one is trustworthy. Left: the chips on `vph_pwr` and the
+I2C buses that no rail switch reaches (the four cs35l45 amplifiers on
+`speaker_vdd`, the haptics driver, the SM5714/SM5440 chargers and the
+gauge), and the LDOs held in HPM instead of LPM.
+
 ### The gauge is the limit
 
 The 2026-11-30 series slept three times for 3 h each, two sleeps on one boot
