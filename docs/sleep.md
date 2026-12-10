@@ -270,6 +270,21 @@ fails with `-EINVAL` applying their pin setting, and after a sleep 6-0030
 timed out waiting for its OTP boot; so the test ends in a reboot, and a
 sleep hook that unbinds and rebinds around each sleep is not possible.
 
+Result: **no saving; the amplifiers are ruled out.** The gauge diagnostic
+module did not load (SELinux denies `module_load` from a systemd-run
+service for a file in /var/tmp; load it by hand first), so only the
+percentage is left: 52 % → 42 % over 10 h, ~1.0 %/h or ~100 mA (±~20 mA),
+against ~82 mA the night before. With tens of mA saved it would have read
+about 6 %. CXSD covered 35 834 of 36 006 s, but was entered 64 249 times
+(every ~0.5 s) instead of a few times per sleep, probably the unbound
+amplifiers' interrupt line; not chased.
+
+**Next: diff every I2C chip against Android** (chargers SM5714 and SM5440,
+gauge, USB-C port controller 8-0033 under TCPM, haptics, touch, Wacom,
+amplifiers), screen off on both, instead of testing one candidate per
+night. Then one "maximum cut" night to learn whether the drain is
+reachable at all, and halve from there.
+
 ### The gauge is the limit
 
 The 2026-11-30 series slept three times for 3 h each, two sleeps on one boot
