@@ -1464,6 +1464,15 @@
  * The SM5440 driver coordinates this pump with the SM5714 switching path and
  * requests PPS through Linux TCPM.
  */
+/*
+ * I2C hub 2 carries the MAX77816 buck-boost at 0x18 (stock "display_boost",
+ * programmed by Samsung's panel driver: reg 0x03 = 0x70, reg 0x02 = 0x8e).
+ * No Linux driver; enabled so its state can be read and set (sleep drain).
+ */
+&i2c_hub_2 {
+	status = "okay";
+};
+
 &i2c_hub_3 {
 	clock-frequency = <400000>;
 	dmas = <&gpi_dma1 0 3 QCOM_GPI_I2C>,

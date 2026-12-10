@@ -279,11 +279,28 @@ about 6 %. CXSD covered 35 834 of 36 006 s, but was entered 64 249 times
 (every ~0.5 s) instead of a few times per sleep, probably the unbound
 amplifiers' interrupt line; not chased.
 
-**Next: diff every I2C chip against Android** (chargers SM5714 and SM5440,
-gauge, USB-C port controller 8-0033 under TCPM, haptics, touch, Wacom,
-amplifiers), screen off on both, instead of testing one candidate per
-night. Then one "maximum cut" night to learn whether the drain is
-reachable at all, and halve from there.
+**I2C chips against Android (2026-12-10)**, both unplugged with the screen
+off and held awake (Android ~68 mA, Fedora ~237 mA: the awake difference is
+the SoC not idling deep). Android's registers come from Samsung's own dumps
+(the charger's periodic regmap log, the MUIC and port-controller logs,
+debugfs `charger-sm5440` and `sm5714-fuelgauge-regs`); Fedora's from
+`i2cget`. Result: **nothing that draws current differs.**
+
+| Chip | Result |
+|---|---|
+| SM5440 direct charger | all 256 registers identical |
+| SM5714 charger | same mode (CNTL1/CNTL2), boost not running; differences only in interrupt masks, the input limit and the unused OTG limit |
+| SM5714 port controller (8-0033) | CC/PD controls identical (same toggling); CORR_CNTL4 0x03 on Android, 0x00 on Fedora (written by our driver) |
+| MAX77816 "display_boost" (I2C hub 2, 0x18) | CONFIG 0x02 = 0x8e, 0x03 = 0x70: what Samsung's panel driver writes; the bootloader leaves it so |
+| PS5169 redriver | the driver's safe (powered-down) state, as Samsung's |
+
+I2C hub 2 is now enabled in the device tree (no driver) so the MAX77816 can
+be read. Not compared: the two A96T396 grip sensors (no driver here, and no
+generic I2C access on Android), the haptics GPIO, the Wacom and touch (both
+already off or ruled out in sleep).
+
+**Next:** one "maximum cut" night to learn whether the drain is reachable
+from Linux at all, and halve from there; or the USB-C meter.
 
 ### The gauge is the limit
 
