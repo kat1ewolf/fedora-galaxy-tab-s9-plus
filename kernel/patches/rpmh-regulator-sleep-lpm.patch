@@ -1,0 +1,93 @@
+--- a/drivers/regulator/qcom-rpmh-regulator.c
++++ b/drivers/regulator/qcom-rpmh-regulator.c
+@@ -170,6 +170,7 @@
+ 	int				voltage_selector;
+ 	unsigned int			mode;
+ 	bool				is_smps;
++	bool				is_ldo;
+ 	struct list_head		smps_node;
+ 	struct regulator_dev		*rdev;
+ 	struct list_head		vreg_node;
+@@ -198,6 +199,16 @@
+  * at runtime; default off.
+  */
+ static bool rpmh_regulator_sleep_auto;
++
++/*
++ * The same for LDOs: device tree puts them in HPM, and mainline's active-only
++ * vote keeps HPM through sleep, where Qualcomm's downstream driver votes LPM
++ * for an idle rail in the sleep set too (Android's PMIC registers show its
++ * idle LDOs in LPM or retention).  With sleep_lpm set, every LDO whose active
++ * mode is HPM votes LPM in the sleep set; LDOs that support only HPM keep it.
++ * The wake set keeps HPM.  Writable at runtime; default off.
++ */
++static bool rpmh_regulator_sleep_lpm;
+ static LIST_HEAD(rpmh_regulator_smps_list);
+ static DEFINE_MUTEX(rpmh_regulator_smps_lock);
+ 
+@@ -432,7 +443,7 @@
+ 	};
+ 	int pmic_mode;
+ 
+-	if (!vreg->is_smps || vreg->mode > REGULATOR_MODE_STANDBY ||
++	if ((!vreg->is_smps && !vreg->is_ldo) || vreg->mode > REGULATOR_MODE_STANDBY ||
+ 	    vreg->mode == REGULATOR_MODE_INVALID)
+ 		return 0;
+ 
+@@ -440,10 +451,14 @@
+ 	if (pmic_mode < 0)
+ 		return 0;
+ 
+-	/* Off, or not PWM: the sleep vote equals the active one again. */
+-	if (READ_ONCE(rpmh_regulator_sleep_auto) &&
++	/* Off, or not PWM/HPM: the sleep vote equals the active one again. */
++	if (vreg->is_smps && READ_ONCE(rpmh_regulator_sleep_auto) &&
+ 	    vreg->mode == REGULATOR_MODE_FAST)
+ 		cmd.data = vreg->hw_data->pmic_mode_map[REGULATOR_MODE_NORMAL];
++	else if (vreg->is_ldo && READ_ONCE(rpmh_regulator_sleep_lpm) &&
++		 vreg->mode == REGULATOR_MODE_NORMAL &&
++		 vreg->hw_data->pmic_mode_map[REGULATOR_MODE_IDLE] >= 0)
++		cmd.data = vreg->hw_data->pmic_mode_map[REGULATOR_MODE_IDLE];
+ 	else
+ 		cmd.data = pmic_mode;
+ 
+@@ -480,6 +495,11 @@
+ MODULE_PARM_DESC(sleep_auto,
+ 		 "Vote AUTO in the sleep set for SMPS regulators in PWM (default: off)");
+ 
++module_param_cb(sleep_lpm, &rpmh_regulator_sleep_auto_ops,
++		&rpmh_regulator_sleep_lpm, 0644);
++MODULE_PARM_DESC(sleep_lpm,
++		 "Vote LPM in the sleep set for LDO regulators in HPM (default: off)");
++
+ static void rpmh_regulator_smps_forget(void *data)
+ {
+ 	struct rpmh_vreg *vreg = data;
+@@ -524,7 +544,7 @@
+ 	ret = rpmh_regulator_vrm_set_mode_bypass(vreg, mode, vreg->bypassed);
+ 	if (!ret) {
+ 		vreg->mode = mode;
+-		if (vreg->is_smps) {
++		if (vreg->is_smps || vreg->is_ldo) {
+ 			mutex_lock(&rpmh_regulator_smps_lock);
+ 			ret = rpmh_regulator_vrm_send_sleep_mode(vreg);
+ 			mutex_unlock(&rpmh_regulator_smps_lock);
+@@ -692,6 +712,9 @@
+ 	vreg->is_smps = rpmh_data->vreg_hw_type == SMPS &&
+ 			rpmh_data->hw_data->regulator_type == VRM &&
+ 			rpmh_data->hw_data->pmic_mode_map;
++	vreg->is_ldo = rpmh_data->vreg_hw_type == LDO &&
++		       rpmh_data->hw_data->regulator_type == VRM &&
++		       rpmh_data->hw_data->pmic_mode_map;
+ 	INIT_LIST_HEAD(&vreg->smps_node);
+ 	INIT_LIST_HEAD(&vreg->vreg_node);
+ 
+@@ -745,7 +768,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	if (vreg->is_smps) {
++	if (vreg->is_smps || vreg->is_ldo) {
+ 		mutex_lock(&rpmh_regulator_smps_lock);
+ 		list_add_tail(&vreg->smps_node, &rpmh_regulator_smps_list);
+ 		mutex_unlock(&rpmh_regulator_smps_lock);

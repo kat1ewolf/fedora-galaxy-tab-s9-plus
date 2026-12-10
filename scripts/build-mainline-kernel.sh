@@ -220,6 +220,8 @@ apply_unless 'rpmh_regulator_sleep_auto' \
 	drivers/regulator/qcom-rpmh-regulator.c rpmh-regulator-sleep-auto.patch
 apply_unless 'rpmh_regulator_sleep_off' \
 	drivers/regulator/qcom-rpmh-regulator.c rpmh-regulator-sleep-off.patch
+apply_unless 'rpmh_regulator_sleep_lpm' \
+	drivers/regulator/qcom-rpmh-regulator.c rpmh-regulator-sleep-lpm.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
