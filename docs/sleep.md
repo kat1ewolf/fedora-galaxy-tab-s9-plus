@@ -187,12 +187,12 @@ GPIOs, pin state, PMIC register dumps over regmap debugfs).
 - **Current, screen off, held awake:** Android ~45 mA (Wi-Fi on); Fedora
   ~320 mA. Most of Fedora's is the SoC not idling deep while awake. It says
   nothing about the suspended drain, but it is worth its own work.
-- **Rails:** the stock device tree votes each LDO in the active *and* sleep
-  sets (`qcom,set = 3`), in LPM below a 10–30 mA load. The PMIC registers
-  agree: Android's idle LDOs are in LPM or retention (MODE 0x45 = 4/5),
-  Fedora's in HPM (7). Fedora additionally has l4b, l5b (eUSB repeater),
-  l10b, l16b and, with the screen off, l1e/l3e on. Android leaves l16b
-  unused even with the screen on.
+- **Rails:** per LDO (PMIC b and c registers, EN_CTL 0x46 and MODE 0x45),
+  the LDOs Android keeps on are in HPM (7) exactly like Fedora's; the LPM
+  and retention values (4/5) belong only to LDOs Android has switched off.
+  (A first reading took those for idle LDOs in LPM; wrong.) Fedora
+  additionally has l4b, l5b (eUSB repeater), l10b and l1c on, and with the
+  screen off l1e/l3e.
 - **PMIC GPIOs:** the same outputs on both. Fedora enables a few unused
   GPIOs as pulled-down inputs (microamps).
 - **SoC pins:** awake, Fedora holds the camera modules powered: GPIO15 (rear
@@ -254,7 +254,14 @@ everything on it, the Wacom digitiser and the panel VCI. Both sleeps were
 clean, so this one is trustworthy. Left: the chips on `vph_pwr` and the
 I2C buses that no rail switch reaches (the four cs35l45 amplifiers on
 `speaker_vdd`, the haptics driver, the SM5714/SM5440 chargers and the
-gauge), and the LDOs held in HPM instead of LPM.
+gauge).
+
+**`qcom_rpmh_regulator.sleep_lpm` (kernel 815, default off) resets the
+tablet.** It votes LPM in the sleep set for every LDO in HPM. The first 60 s
+test sleep with it on ended in a hard reset (journal stops at `PM: suspend
+entry`): some rail needs more than LPM's current in sleep. Since Android
+keeps its enabled LDOs in HPM too, it is not a difference worth chasing;
+the switch stays, off.
 
 ### The gauge is the limit
 
