@@ -294,6 +294,8 @@ apply_unless 'DP PHY init failed' \
 	drivers/gpu/drm/msm/dp/dp_display.c msm-dp-check-phy-init.patch
 apply_unless 'oob_hpd_only' \
 	drivers/gpu/drm/msm/dp/dp_display.c msm-dp-oob-hpd-only.patch
+apply_unless 'unprepare_iface_when_idle' \
+	drivers/gpu/drm/msm/dsi/phy/dsi_phy.c msm-dsi-phy-unprepare-iface-when-idle.patch
 if ! grep -q 'drm_bridge_connector_should_send_hotplug' \
 	"$kernel_tree/drivers/gpu/drm/display/drm_bridge_connector.c"; then
 	git -C "$kernel_tree" apply \

@@ -1,0 +1,98 @@
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -610,6 +610,14 @@
+ 	return -EINVAL;
+ }
+ 
++static void dsi_phy_iface_unprepare(void *data)
++{
++	struct msm_dsi_phy *phy = data;
++
++	if (!phy->iface_unprepared)
++		clk_unprepare(phy->iface_clk);
++}
++
+ static int dsi_phy_driver_probe(struct platform_device *pdev)
+ {
+ 	struct msm_dsi_phy *phy;
+@@ -687,13 +695,16 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = devm_pm_clk_create(dev);
++	phy->iface_clk = devm_clk_get(dev, "iface");
++	if (IS_ERR(phy->iface_clk))
++		return dev_err_probe(dev, PTR_ERR(phy->iface_clk),
++				     "Unable to get iface clk\n");
++	ret = clk_prepare(phy->iface_clk);
++	if (ret)
++		return ret;
++	ret = devm_add_action_or_reset(dev, dsi_phy_iface_unprepare, phy);
+ 	if (ret)
+ 		return ret;
+-
+-	ret = pm_clk_add(dev, "iface");
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "Unable to get iface clk\n");
+ 
+ 	if (phy->cfg->ops.pll_init) {
+ 		ret = phy->cfg->ops.pll_init(phy);
+@@ -711,8 +722,46 @@
+ 	return 0;
+ }
+ 
++/*
++ * The iface clock (disp_cc_mdss_ahb_clk) used to be a pm_clk, which keeps it
++ * prepared for as long as the device is bound: a prepared clock keeps the
++ * display clock controller runtime-active and its MMCX vote up with the
++ * display off, so the SoC never reaches its deep idle states awake.  With
++ * unprepare_iface_when_idle it is unprepared while the PHY is suspended.
++ */
++static bool unprepare_iface_when_idle;
++module_param(unprepare_iface_when_idle, bool, 0644);
++MODULE_PARM_DESC(unprepare_iface_when_idle,
++		 "DSI PHY: unprepare the iface clock while suspended (default: off, under test)");
++
++static int dsi_phy_runtime_suspend(struct device *dev)
++{
++	struct msm_dsi_phy *phy = dev_get_drvdata(dev);
++
++	clk_disable(phy->iface_clk);
++	if (READ_ONCE(unprepare_iface_when_idle) && !phy->iface_unprepared) {
++		clk_unprepare(phy->iface_clk);
++		phy->iface_unprepared = true;
++	}
++	return 0;
++}
++
++static int dsi_phy_runtime_resume(struct device *dev)
++{
++	struct msm_dsi_phy *phy = dev_get_drvdata(dev);
++	int ret;
++
++	if (phy->iface_unprepared) {
++		ret = clk_prepare(phy->iface_clk);
++		if (ret)
++			return ret;
++		phy->iface_unprepared = false;
++	}
++	return clk_enable(phy->iface_clk);
++}
++
+ static const struct dev_pm_ops dsi_phy_pm_ops = {
+-	SET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
++	SET_RUNTIME_PM_OPS(dsi_phy_runtime_suspend, dsi_phy_runtime_resume, NULL)
+ };
+ 
+ static struct platform_driver dsi_phy_platform_driver = {
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+@@ -96,6 +96,8 @@
+ 
+ struct msm_dsi_phy {
+ 	struct platform_device *pdev;
++	struct clk *iface_clk;		/* prepared at probe, enabled while active */
++	bool iface_unprepared;		/* ... unprepared while idle (unprepare_iface_when_idle) */
+ 	void __iomem *base;
+ 	void __iomem *pll_base;
+ 	void __iomem *reg_base;
