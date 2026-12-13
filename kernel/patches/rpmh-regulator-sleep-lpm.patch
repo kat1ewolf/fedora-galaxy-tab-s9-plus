@@ -8,7 +8,7 @@
  	struct list_head		smps_node;
  	struct regulator_dev		*rdev;
  	struct list_head		vreg_node;
-@@ -198,6 +199,16 @@
+@@ -198,6 +199,39 @@
   * at runtime; default off.
   */
  static bool rpmh_regulator_sleep_auto;
@@ -17,15 +17,38 @@
 + * The same for LDOs: device tree puts them in HPM, and mainline's active-only
 + * vote keeps HPM through sleep, where Qualcomm's downstream driver votes LPM
 + * for an idle rail in the sleep set too (Android's PMIC registers show its
-+ * idle LDOs in LPM or retention).  With sleep_lpm set, every LDO whose active
-+ * mode is HPM votes LPM in the sleep set; LDOs that support only HPM keep it.
-+ * The wake set keeps HPM.  Writable at runtime; default off.
++ * idle LDOs in LPM or retention).  sleep_lpm names LDOs (regulator-name,
++ * comma-separated) whose HPM vote becomes LPM in the sleep set; LDOs that
++ * support only HPM keep it, and the wake set keeps HPM.  A rail that needs
++ * more than LPM's current in sleep resets the tablet (all of them at once
++ * did), so they are tried one by one.  Writable at runtime; empty by default.
 + */
-+static bool rpmh_regulator_sleep_lpm;
++static char rpmh_regulator_sleep_lpm[256];
++
++static bool rpmh_regulator_listed_lpm(struct rpmh_vreg *vreg)
++{
++	const char *p = rpmh_regulator_sleep_lpm;
++	const char *name = vreg->rdev ? rdev_get_name(vreg->rdev) : NULL;
++	size_t len;
++
++	if (!name || !*name)
++		return false;
++	len = strlen(name);
++	while (*p) {
++		size_t n = strcspn(p, ",");
++
++		if (n == len && !strncmp(p, name, len))
++			return true;
++		p += n;
++		if (*p == ',')
++			p++;
++	}
++	return false;
++}
  static LIST_HEAD(rpmh_regulator_smps_list);
  static DEFINE_MUTEX(rpmh_regulator_smps_lock);
  
-@@ -432,7 +443,7 @@
+@@ -432,7 +466,7 @@
  	};
  	int pmic_mode;
  
@@ -34,7 +57,7 @@
  	    vreg->mode == REGULATOR_MODE_INVALID)
  		return 0;
  
-@@ -440,10 +451,14 @@
+@@ -440,10 +474,14 @@
  	if (pmic_mode < 0)
  		return 0;
  
@@ -44,26 +67,56 @@
 +	if (vreg->is_smps && READ_ONCE(rpmh_regulator_sleep_auto) &&
  	    vreg->mode == REGULATOR_MODE_FAST)
  		cmd.data = vreg->hw_data->pmic_mode_map[REGULATOR_MODE_NORMAL];
-+	else if (vreg->is_ldo && READ_ONCE(rpmh_regulator_sleep_lpm) &&
++	else if (vreg->is_ldo && rpmh_regulator_listed_lpm(vreg) &&
 +		 vreg->mode == REGULATOR_MODE_NORMAL &&
 +		 vreg->hw_data->pmic_mode_map[REGULATOR_MODE_IDLE] >= 0)
 +		cmd.data = vreg->hw_data->pmic_mode_map[REGULATOR_MODE_IDLE];
  	else
  		cmd.data = pmic_mode;
  
-@@ -480,6 +495,11 @@
+@@ -480,6 +518,41 @@
  MODULE_PARM_DESC(sleep_auto,
  		 "Vote AUTO in the sleep set for SMPS regulators in PWM (default: off)");
  
-+module_param_cb(sleep_lpm, &rpmh_regulator_sleep_auto_ops,
-+		&rpmh_regulator_sleep_lpm, 0644);
++static int rpmh_regulator_sleep_lpm_set(const char *val,
++					const struct kernel_param *kp)
++{
++	struct rpmh_vreg *vreg;
++	size_t len = strcspn(val, "\n");
++
++	if (len >= sizeof(rpmh_regulator_sleep_lpm))
++		return -ENOSPC;
++	mutex_lock(&rpmh_regulator_smps_lock);
++	memcpy(rpmh_regulator_sleep_lpm, val, len);
++	rpmh_regulator_sleep_lpm[len] = '\0';
++	list_for_each_entry(vreg, &rpmh_regulator_smps_list, smps_node) {
++		int err = rpmh_regulator_vrm_send_sleep_mode(vreg);
++
++		if (err)
++			dev_warn(vreg->dev, "%s: sleep mode vote failed: %d\n",
++				 vreg->rdesc.name, err);
++	}
++	mutex_unlock(&rpmh_regulator_smps_lock);
++	return 0;
++}
++
++static const struct kernel_param_ops rpmh_regulator_sleep_lpm_ops = {
++	.set = rpmh_regulator_sleep_lpm_set,
++	.get = param_get_string,
++};
++static struct kparam_string rpmh_regulator_sleep_lpm_kps = {
++	.maxlen = sizeof(rpmh_regulator_sleep_lpm),
++	.string = rpmh_regulator_sleep_lpm,
++};
++module_param_cb(sleep_lpm, &rpmh_regulator_sleep_lpm_ops,
++		&rpmh_regulator_sleep_lpm_kps, 0644);
 +MODULE_PARM_DESC(sleep_lpm,
-+		 "Vote LPM in the sleep set for LDO regulators in HPM (default: off)");
++		 "LDOs (regulator-name, comma-separated) voted LPM in system sleep (default: none)");
 +
  static void rpmh_regulator_smps_forget(void *data)
  {
  	struct rpmh_vreg *vreg = data;
-@@ -524,7 +544,7 @@
+@@ -524,7 +597,7 @@
  	ret = rpmh_regulator_vrm_set_mode_bypass(vreg, mode, vreg->bypassed);
  	if (!ret) {
  		vreg->mode = mode;
@@ -72,7 +125,7 @@
  			mutex_lock(&rpmh_regulator_smps_lock);
  			ret = rpmh_regulator_vrm_send_sleep_mode(vreg);
  			mutex_unlock(&rpmh_regulator_smps_lock);
-@@ -692,6 +712,9 @@
+@@ -692,6 +765,9 @@
  	vreg->is_smps = rpmh_data->vreg_hw_type == SMPS &&
  			rpmh_data->hw_data->regulator_type == VRM &&
  			rpmh_data->hw_data->pmic_mode_map;
@@ -82,7 +135,7 @@
  	INIT_LIST_HEAD(&vreg->smps_node);
  	INIT_LIST_HEAD(&vreg->vreg_node);
  
-@@ -745,7 +768,7 @@
+@@ -745,7 +821,7 @@
  	if (ret)
  		return ret;
  
