@@ -1,0 +1,31 @@
+#!/bin/bash
+# gts9p-idle-all: screen off, release everything switchable (Wi-Fi, BT, console
+# getty, USB hub), freeze userspace 60 s (pm_test freezer), restore.  Log:
+# /var/tmp/idle-all.log.  Diagnostic for awake deep idle (docs/sleep.md).
+exec >>/var/tmp/idle-all.log 2>&1
+echo "=== $(date +%T) $*"
+U=$(id -u novawolf); BUS=unix:path=/run/user/$U/bus
+psm() { runuser -u novawolf -- env DBUS_SESSION_BUS_ADDRESS=$BUS gdbus call --session --dest org.gnome.Mutter.DisplayConfig --object-path /org/gnome/Mutter/DisplayConfig --method org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode "<int32 $1>" >/dev/null; }
+snap() { for s in apss aosd cxsd ddr; do printf "%s=%s " $s "$(sed -n 's/^Accumulated Duration: //p' /sys/kernel/debug/qcom_stats/$s)"; done; echo; }
+DWC=/sys/devices/platform/soc@0/a600000.usb
+steps=" $* "
+[[ $steps == *" wifi "* ]] && gts9p-ab-step wifi-off
+[[ $steps == *" bt "* ]] && gts9p-ab-step bt-off
+[[ $steps == *" getty "* ]] && systemctl stop serial-getty@ttyMSM0
+[[ $steps == *" usb "* ]] && { for h in 1-1 2-1; do echo $h > /sys/bus/usb/drivers/hub/unbind 2>/dev/null || echo $h > /sys/bus/usb/drivers/usb/unbind; done; echo auto > $DWC/power/control; }
+systemctl stop iio-sensor-proxy
+psm 3; sleep 8
+echo "-- domains with screen off:"
+awk '/^(cx|mmcx|mxc) /{d=$1; print "DOMAIN", d, $2, $3; next} /^[a-z]/{d=""} d!="" && /active/ {print "   ", $1, $2, $3}' /sys/kernel/debug/pm_genpd/pm_genpd_summary
+awk '/_gdsc +on/{printf "%s ", $1}' /sys/kernel/debug/pm_genpd/pm_genpd_summary; echo
+echo 60 > /sys/module/suspend/parameters/pm_test_delay; echo freezer > /sys/power/pm_test
+a=$(snap); echo mem > /sys/power/state; b=$(snap)
+echo none > /sys/power/pm_test; echo 5 > /sys/module/suspend/parameters/pm_test_delay
+echo "before $a"; echo "after  $b"
+psm 0
+systemctl start iio-sensor-proxy
+[[ $steps == *" usb "* ]] && { echo on > $DWC/power/control; echo 1-1 > /sys/bus/usb/drivers/usb/bind 2>/dev/null; echo 2-1 > /sys/bus/usb/drivers/usb/bind 2>/dev/null; for h in 1-1 2-1; do echo $h > /sys/bus/usb/drivers/hub/bind 2>/dev/null; done; }
+[[ $steps == *" getty "* ]] && systemctl start serial-getty@ttyMSM0
+[[ $steps == *" bt "* ]] && gts9p-ab-step bt-on
+[[ $steps == *" wifi "* ]] && gts9p-ab-step wifi-on
+echo "=== done"
