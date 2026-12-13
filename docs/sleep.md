@@ -446,6 +446,17 @@ except **l1g (UFS VCCQ), which resets the tablet**; that was the reset of the
 first all-at-once `sleep_lpm`. The switch now takes a list (kernel 820,
 empty by default). Regulator modes are ruled out: 3 mW for all of them.
 
+**Android on the same charger and meter** (2026-12-12; battery held by
+Samsung's `batt_full_capacity` at 30 %; `batt_slate_mode` cuts the charger
+input altogether, so it is no use here): screen off, 20 minutes, **~505 mW
+median**, the same as Fedora's 509 mW. But Android never suspended (0
+suspends) and spent only ~45 % of the time in AOSD/CXSD with the cable
+attached, where Fedora is in CXSD throughout. So with a cable the charger
+path itself is a large part of the ~500 mW, and the meter cannot give an
+absolute Android/Fedora comparison; it remains exact for A/B tests on
+Fedora, where the missing ~290 mW (battery side) would show as a step of
+300 mW or more.
+
 The rails, radios, regulator modes, amplifiers, chargers, USB-C, boost and
 redriver are now all accounted for, at about 20 mW together. Still open:
 the grip sensors and anything Linux does not control.

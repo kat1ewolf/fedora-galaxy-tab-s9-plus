@@ -1,0 +1,23 @@
+#!/bin/sh
+# Sleep-drain A/B steps (diagnostic, scripts/diagnostics/meter/series1.sh).
+RAILS=vreg_l16b_3p0,vreg_l13b_3p0,vreg_l10b_1p8,vreg_l5b_3p104
+wifi_ok() {   # Wi-Fi must come back, or the tablet reboots so it can be reached
+	for i in $(seq 1 30); do ping -c1 -W2 192.168.50.1 >/dev/null 2>&1 && return 0; sleep 2; done
+	systemctl reboot
+}
+for step in "$@"; do
+	case $step in
+	wifi-off) echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/unbind ;;
+	wifi-on) echo 0000:01:00.0 > /sys/bus/pci/drivers/ath11k_pci/bind; wifi_ok ;;
+	spss-off) echo stop > /sys/class/remoteproc/remoteproc1/state ;;
+	spss-on) echo start > /sys/class/remoteproc/remoteproc1/state
+		systemctl restart ubuntu-gts9u-fingerprint-secure.service ;;
+	adsp-off) echo stop > /sys/class/remoteproc/remoteproc0/state ;;
+	adsp-on) echo start > /sys/class/remoteproc/remoteproc0/state ;;
+	bt-off) rfkill block bluetooth ;;
+	bt-on) rfkill unblock bluetooth ;;
+	rails-off) echo $RAILS > /sys/module/qcom_rpmh_regulator/parameters/sleep_off ;;
+	rails-on) echo > /sys/module/qcom_rpmh_regulator/parameters/sleep_off ;;
+	esac
+done
+exit 0

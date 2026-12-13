@@ -61,6 +61,10 @@ def measure(name, before, after, minutes):
     """One sleep.  Everything runs on the tablet in one transient unit:
     BEFORE, the suspend, waiting for the resume, AFTER, so a step that cuts
     the network (radios off) cannot strand it."""
+    # battery held idle (again, should a safety reboot have reset it)
+    ssh("sudo systemctl stop galaxy-companion-charge-limit.service; "
+        "echo 20 | sudo tee /sys/class/power_supply/sm5714-battery/charge_control_end_threshold >/dev/null")
+    time.sleep(10)
     c0 = cxsd()
     seconds = int(minutes * 60)
     job = (f"{before or 'true'}; sleep 3; n0=$(cat /sys/power/suspend_stats/success); "

@@ -28,7 +28,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 DEVICE = os.environ.get("METER_CAMERA", "/dev/video2")
-FOCUS = int(os.environ.get("METER_FOCUS", "665"))
+FOCUS = int(os.environ.get("METER_FOCUS", "630"))
 EXPOSURE = int(os.environ.get("METER_EXPOSURE", "20"))
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 CELL = 52            # character pitch in pixels at 1080p
@@ -109,18 +109,41 @@ def lines(lum):
     return [(y0, y1, x0) for y0, y1, _ in out]
 
 
-def cells(lum, band):
+def pitch(lum, bands):
+    """Character pitch, measured: the usual distance between the starts of
+    neighbouring digits (wide runs of lit columns) over the lines that split
+    cleanly, so the camera's distance does not matter.  Falls back to the
+    line height (52 px per 85 px of height at the first camera position)."""
+    steps = []
+    for y0, y1, x0 in bands:
+        band = lum[y0:y1 + 1, x0:]
+        cols = band.max(axis=0) > band.max() * 0.35
+        found = [r for r in runs(cols) if r[1] - r[0] > 2]
+        if len(found) < 4:
+            continue
+        widest = max(r[1] - r[0] for r in found)
+        starts = [r[0] for r in found if r[1] - r[0] >= 0.6 * widest]
+        steps += [b - a for a, b in zip(starts, starts[1:])]
+    if steps:
+        shortest = min(steps)
+        single = sorted(d for d in steps if d < 1.5 * shortest)
+        return single[len(single) // 2]
+    height = max(y1 - y0 + 1 for y0, y1, _ in bands)
+    return max(8, round(height * 52 / 85))
+
+
+def cells(lum, band, step=CELL):
     """The line's character cells at fixed grid positions, as boolean arrays.
 
     A slight blur first merges the dot matrix of the dimmer lines into
     strokes, so bright and dim lines threshold alike."""
     y0, y1, x0 = band
-    region = Image.fromarray(lum[y0:y1 + 1, x0:x0 + CELL * CELLS].astype("uint8"))
+    region = Image.fromarray(lum[y0:y1 + 1, x0:x0 + step * CELLS].astype("uint8"))
     digits = np.asarray(region.filter(ImageFilter.GaussianBlur(1.5)), dtype=float)
     level = digits.max() * 0.40
     for k in range(CELLS):
-        cell = digits[:, k * CELL:(k + 1) * CELL] > level
-        if cell.shape[1] < CELL // 2:
+        cell = digits[:, k * step:(k + 1) * step] > level
+        if cell.shape[1] < step // 2:
             break
         yield cell
 
@@ -165,9 +188,11 @@ def classify(cell, templates):
 
 def read_frame(lum, templates, keep=None):
     values, worst = [], 1.0
-    for index, band in enumerate(lines(lum)[:3]):
+    bands = lines(lum)[:3]
+    step = pitch(lum, bands) if bands else CELL
+    for index, band in enumerate(bands):
         text = ""
-        for cell in cells(lum, band):
+        for cell in cells(lum, band, step):
             if keep is not None:
                 keep.append(cell)
             label, score = classify(cell, templates)
@@ -256,8 +281,10 @@ def command_harvest(args):
     templates = load_templates()
     seen = 0
     for lum in frames(args.every):
-        for band in lines(lum)[:3]:
-            for cell in cells(lum, band):
+        bands = lines(lum)[:3]
+        step = pitch(lum, bands) if bands else CELL
+        for band in bands:
+            for cell in cells(lum, band, step):
                 label, score = classify(cell, templates)
                 if score >= 0.92:
                     continue
