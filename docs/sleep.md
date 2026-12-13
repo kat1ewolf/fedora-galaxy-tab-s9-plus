@@ -419,3 +419,33 @@ and the question is put off until more sleeps have been logged.
 - [ ] The dw9808 focus motor's occasional `-EBUSY` on resume
 - [ ] Deep sleep's hang (put off: it saves no battery here)
 - [ ] Remove the useless `gts9p-save-boot-log` service
+
+## Measured with a USB-C meter (2026-12-12)
+
+An inline USB-C meter between the charger and the tablet, filmed by a
+webcam and read by `scripts/diagnostics/meter/meter.py` (template matching
+on the meter's dot-matrix digits; a reading counts only when the meter's own
+watts line equals volts x amps, or every volts/amps digit matched closely;
+it learns new digit shapes from verified frames). The battery is held at a
+20 % charge limit with Galaxy Companion's battery service stopped, so the
+charger feeds the whole tablet and the meter sees it, also asleep.
+`sleep-ab.py` runs each configuration on the tablet around a 5-minute RTC
+sleep and averages the middle of it. The figures include the charger's
+conversion losses (higher than battery-only sleep), but differences between
+configurations are exact: a 5-minute sleep reads to about ±1 mW.
+
+| Configuration | Sleep power | CXSD |
+|---|---|---|
+| Baseline (four runs) | 508–511 mW | full |
+| l16b, l13b, l10b, l5b off + every radio rfkilled | 490 mW (−19) | full |
+| PMK8550 clock divider 0x5b00 off | not possible: the PMIC arbiter refuses the write (firmware-owned) | |
+| 14 LDOs in LPM in sleep (`sleep_lpm` list) | 507 mW (−3) | full |
+
+Per-rail LPM survival (60 s sleeps): every enabled LDO takes LPM in sleep
+except **l1g (UFS VCCQ), which resets the tablet**; that was the reset of the
+first all-at-once `sleep_lpm`. The switch now takes a list (kernel 820,
+empty by default). Regulator modes are ruled out: 3 mW for all of them.
+
+The rails, radios, regulator modes, amplifiers, chargers, USB-C, boost and
+redriver are now all accounted for, at about 20 mW together. Still open:
+the grip sensors and anything Linux does not control.
