@@ -1,0 +1,138 @@
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -32,6 +32,56 @@
+ module_param(psr_enabled, bool, 0);
+ MODULE_PARM_DESC(psr_enabled, "enable PSR for eDP and DP displays");
+ 
++/*
++ * Where USB-PD carries HPD (out-of-band hotplug through the connector's
++ * fwnode) and no next bridge claims DRM_BRIDGE_OP_HPD, the bridge connector
++ * enables HPD on the DP bridge itself: that holds a runtime PM reference on
++ * the controller for good, and with it the display clock controller and
++ * the MMCX rail, also with nothing plugged in.  The plug handler takes its
++ * own reference, so the HPD block is not needed then, as on USB-C laptops
++ * where the Type-C bridge owns HPD.  oob_hpd_only leaves it off; switching
++ * it at runtime releases or takes the block on the DP controllers whose
++ * HPD the connector has enabled.
++ */
++static bool oob_hpd_only;
++static DEFINE_MUTEX(oob_hpd_lock);
++static struct msm_dp *oob_hpd_dps[4];	/* DP bridges with HPD requested */
++static bool oob_hpd_block_on[4];	/* ... and the HPD block taken */
++
++static void msm_dp_hpd_block_on(struct msm_dp *msm_dp_display);
++static void msm_dp_hpd_block_off(struct msm_dp *msm_dp_display);
++
++static int oob_hpd_only_set(const char *val, const struct kernel_param *kp)
++{
++	bool on;
++	int ret, i;
++
++	ret = kstrtobool(val, &on);
++	if (ret)
++		return ret;
++	mutex_lock(&oob_hpd_lock);
++	WRITE_ONCE(oob_hpd_only, on);
++	for (i = 0; i < ARRAY_SIZE(oob_hpd_dps); i++) {
++		if (!oob_hpd_dps[i] || oob_hpd_block_on[i] == !on)
++			continue;
++		if (on)
++			msm_dp_hpd_block_off(oob_hpd_dps[i]);
++		else
++			msm_dp_hpd_block_on(oob_hpd_dps[i]);
++		oob_hpd_block_on[i] = !on;
++	}
++	mutex_unlock(&oob_hpd_lock);
++	return 0;
++}
++
++static const struct kernel_param_ops oob_hpd_only_ops = {
++	.set = oob_hpd_only_set,
++	.get = param_get_bool,
++};
++module_param_cb(oob_hpd_only, &oob_hpd_only_ops, &oob_hpd_only, 0644);
++MODULE_PARM_DESC(oob_hpd_only,
++		 "DP: HPD only out of band (USB-PD); leave the HPD block and controller off (default: off, under test)");
++
+ #define HPD_STRING_SIZE 30
+ 
+ enum {
+@@ -1505,10 +1555,8 @@
+ 		msm_dp_display->msm_dp_mode.out_fmt_is_yuv_420 ? false : msm_dp_display->wide_bus_supported;
+ }
+ 
+-void msm_dp_bridge_hpd_enable(struct drm_bridge *bridge)
++static void msm_dp_hpd_block_on(struct msm_dp *msm_dp_display)
+ {
+-	struct msm_dp_bridge *msm_dp_bridge = to_dp_bridge(bridge);
+-	struct msm_dp *msm_dp_display = msm_dp_bridge->msm_dp_display;
+ 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+ 
+ 	/*
+@@ -1528,10 +1576,8 @@
+ 	msm_dp_aux_hpd_intr_enable(dp->aux);
+ }
+ 
+-void msm_dp_bridge_hpd_disable(struct drm_bridge *bridge)
++static void msm_dp_hpd_block_off(struct msm_dp *msm_dp_display)
+ {
+-	struct msm_dp_bridge *msm_dp_bridge = to_dp_bridge(bridge);
+-	struct msm_dp *msm_dp_display = msm_dp_bridge->msm_dp_display;
+ 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+ 
+ 	msm_dp_aux_hpd_intr_disable(dp->aux);
+@@ -1540,6 +1586,54 @@
+ 	pm_runtime_put_sync(&msm_dp_display->pdev->dev);
+ }
+ 
++void msm_dp_bridge_hpd_enable(struct drm_bridge *bridge)
++{
++	struct msm_dp *msm_dp_display = to_dp_bridge(bridge)->msm_dp_display;
++	int i, slot = -1;
++
++	if (msm_dp_display->is_edp) {
++		msm_dp_hpd_block_on(msm_dp_display);
++		return;
++	}
++	mutex_lock(&oob_hpd_lock);
++	for (i = 0; i < ARRAY_SIZE(oob_hpd_dps); i++) {
++		if (oob_hpd_dps[i] == msm_dp_display || (!oob_hpd_dps[i] && slot < 0))
++			slot = i;
++		if (oob_hpd_dps[i] == msm_dp_display)
++			break;
++	}
++	if (slot >= 0) {
++		oob_hpd_dps[slot] = msm_dp_display;
++		oob_hpd_block_on[slot] = !READ_ONCE(oob_hpd_only);
++	}
++	if (slot < 0 || !READ_ONCE(oob_hpd_only))
++		msm_dp_hpd_block_on(msm_dp_display);
++	mutex_unlock(&oob_hpd_lock);
++}
++
++void msm_dp_bridge_hpd_disable(struct drm_bridge *bridge)
++{
++	struct msm_dp *msm_dp_display = to_dp_bridge(bridge)->msm_dp_display;
++	bool on = true;
++	int i;
++
++	if (msm_dp_display->is_edp) {
++		msm_dp_hpd_block_off(msm_dp_display);
++		return;
++	}
++	mutex_lock(&oob_hpd_lock);
++	for (i = 0; i < ARRAY_SIZE(oob_hpd_dps); i++) {
++		if (oob_hpd_dps[i] != msm_dp_display)
++			continue;
++		on = oob_hpd_block_on[i];
++		oob_hpd_dps[i] = NULL;
++		oob_hpd_block_on[i] = false;
++	}
++	if (on)
++		msm_dp_hpd_block_off(msm_dp_display);
++	mutex_unlock(&oob_hpd_lock);
++}
++
+ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 			      struct drm_connector *connector,
+ 			      enum drm_connector_status status)

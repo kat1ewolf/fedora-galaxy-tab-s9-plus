@@ -1,0 +1,128 @@
+--- a/drivers/media/i2c/hi847.c
++++ b/drivers/media/i2c/hi847.c
+@@ -15,6 +15,7 @@
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-fwnode.h>
+ 
++#define HI847_IDLE_POWER_OFF_MS	5000
+ #define HI847_REG_VALUE_08BIT		1
+ #define HI847_REG_VALUE_16BIT		2
+ #define HI847_REG_VALUE_24BIT		3
+@@ -2197,6 +2198,9 @@
+ 
+ 	/* Powered off by system suspend, to be powered on at resume. */
+ 	bool sleep_powered_off;
++
++	/* Powered off by runtime suspend (idle_power_off). */
++	bool idle_powered_off;
+ };
+ 
+ static u64 to_pixel_rate(u32 f_index)
+@@ -2648,7 +2652,7 @@
+ 		}
+ 	} else {
+ 		hi847_stop_streaming(hi847);
+-		pm_runtime_put(hi847->dev);
++		pm_runtime_put_autosuspend(hi847->dev);
+ 	}
+ 
+ 	mutex_unlock(&hi847->mutex);
+@@ -2939,7 +2943,9 @@
+ 	media_entity_cleanup(&sd->entity);
+ 	v4l2_ctrl_handler_free(sd->ctrl_handler);
+ 	pm_runtime_disable(hi847->dev);
+-	hi847_power_off(hi847);
++	pm_runtime_dont_use_autosuspend(hi847->dev);
++	if (!hi847->idle_powered_off && !hi847->sleep_powered_off)
++		hi847_power_off(hi847);
+ 	mutex_destroy(&hi847->mutex);
+ }
+ 
+@@ -3032,6 +3038,8 @@
+ 	}
+ 
+ 	pm_runtime_set_active(hi847->dev);
++	pm_runtime_set_autosuspend_delay(hi847->dev, HI847_IDLE_POWER_OFF_MS);
++	pm_runtime_use_autosuspend(hi847->dev);
+ 	pm_runtime_enable(hi847->dev);
+ 	pm_runtime_idle(hi847->dev);
+ 
+@@ -3055,6 +3063,47 @@
+  * Power off only when no stream holds a runtime reference, and restore the
+  * same always-powered state at resume.
+  */
++/*
++ * Awake, the powered module keeps the MMCX and MXC rails voted on as well,
++ * which blocks the SoC's deep idle (AOSD/CXSD) with the screen off.  With
++ * idle_power_off the module powers off HI847_IDLE_POWER_OFF_MS after the
++ * last stream stops (consecutive opens within that time keep it powered)
++ * and on again when the next stream starts, the same sequence as for
++ * system sleep.
++ */
++static bool idle_power_off;
++module_param(idle_power_off, bool, 0644);
++MODULE_PARM_DESC(idle_power_off,
++		 "Power the module off when idle (default: off, under test)");
++
++static int hi847_runtime_suspend(struct device *dev)
++{
++	struct hi847 *hi847 = to_hi847(dev_get_drvdata(dev));
++
++	if (!READ_ONCE(idle_power_off) || hi847->idle_powered_off ||
++	    hi847->sleep_powered_off)
++		return 0;
++	hi847_power_off(hi847);
++	hi847->idle_powered_off = true;
++	return 0;
++}
++
++static int hi847_runtime_resume(struct device *dev)
++{
++	struct hi847 *hi847 = to_hi847(dev_get_drvdata(dev));
++	int ret;
++
++	if (!hi847->idle_powered_off)
++		return 0;
++	ret = hi847_power_on(hi847);
++	if (ret) {
++		dev_err(dev, "failed to power on: %d\n", ret);
++		return ret;
++	}
++	hi847->idle_powered_off = false;
++	return 0;
++}
++
+ static bool sleep_power_off;
+ module_param(sleep_power_off, bool, 0644);
+ MODULE_PARM_DESC(sleep_power_off,
+@@ -3068,7 +3117,7 @@
+ 		return 0;
+ 
+ 	mutex_lock(&hi847->mutex);
+-	if (pm_runtime_suspended(dev)) {
++	if (pm_runtime_suspended(dev) && !hi847->idle_powered_off) {
+ 		hi847_power_off(hi847);
+ 		hi847->sleep_powered_off = true;
+ 	}
+@@ -3095,8 +3144,10 @@
+ 	return ret;
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(hi847_pm_ops, hi847_system_suspend,
+-				hi847_system_resume);
++static const struct dev_pm_ops hi847_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(hi847_system_suspend, hi847_system_resume)
++	RUNTIME_PM_OPS(hi847_runtime_suspend, hi847_runtime_resume, NULL)
++};
+ 
+ #ifdef CONFIG_ACPI
+ static const struct acpi_device_id hi847_acpi_ids[] = {
+@@ -3116,7 +3167,7 @@
+ static struct i2c_driver hi847_i2c_driver = {
+ 	.driver = {
+ 		.name = "hi847",
+-		.pm = pm_sleep_ptr(&hi847_pm_ops),
++		.pm = pm_ptr(&hi847_pm_ops),
+ 		.acpi_match_table = ACPI_PTR(hi847_acpi_ids),
+ 		.of_match_table = hi847_of_match,
+ 	},

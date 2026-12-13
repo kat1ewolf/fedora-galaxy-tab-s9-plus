@@ -1,0 +1,79 @@
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -229,6 +229,7 @@
+ 	u8 dmic_4_5_clk_div;
+ 	u8 dmic_6_7_clk_div;
+ 	bool votes_released;
++	bool idle_votes_released;
+ };
+ 
+ #define to_va_macro(_hw) container_of(_hw, struct va_macro, hw)
+@@ -1708,12 +1709,25 @@
+ 		clk_disable_unprepare(va->npl);
+ 
+ 	clk_disable_unprepare(va->mclk);
+-	clk_disable_unprepare(va->dcodec);
+-	clk_disable_unprepare(va->macro);
++	if (!va->idle_votes_released) {
++		clk_disable_unprepare(va->dcodec);
++		clk_disable_unprepare(va->macro);
++	}
+ 
+ 	lpass_macro_pds_exit(va->pds);
+ }
+ 
++/*
++ * Awake, the same two votes keep the SoC out of its deep idle states (AOSD,
++ * CXSD) with the screen off.  With release_votes_when_idle they are dropped
++ * whenever the macro runtime-suspends (no audio path uses it) and taken
++ * back first when it resumes.
++ */
++static bool release_votes_when_idle;
++module_param(release_votes_when_idle, bool, 0644);
++MODULE_PARM_DESC(release_votes_when_idle,
++		 "Drop the LPASS macro/dcodec votes while runtime-suspended (default: off, under test)");
++
+ static int va_macro_runtime_suspend(struct device *dev)
+ {
+ 	struct va_macro *va = dev_get_drvdata(dev);
+@@ -1726,6 +1740,12 @@
+ 
+ 	clk_disable_unprepare(va->mclk);
+ 
++	if (READ_ONCE(release_votes_when_idle) && !va->idle_votes_released) {
++		clk_disable_unprepare(va->dcodec);
++		clk_disable_unprepare(va->macro);
++		va->idle_votes_released = true;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1734,6 +1754,18 @@
+ 	struct va_macro *va = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	if (va->idle_votes_released) {
++		ret = clk_prepare_enable(va->macro);
++		if (ret)
++			return ret;
++		ret = clk_prepare_enable(va->dcodec);
++		if (ret) {
++			clk_disable_unprepare(va->macro);
++			return ret;
++		}
++		va->idle_votes_released = false;
++	}
++
+ 	ret = clk_prepare_enable(va->mclk);
+ 	if (ret) {
+ 		dev_err(va->dev, "unable to prepare mclk\n");
+@@ -1779,6 +1811,8 @@
+ 	ret = pm_runtime_force_suspend(dev);
+ 	if (ret)
+ 		return ret;
++	if (va->idle_votes_released)
++		return 0;	/* already dropped by the runtime suspend */
+ 	clk_disable_unprepare(va->dcodec);
+ 	clk_disable_unprepare(va->macro);
+ 	va->votes_released = true;

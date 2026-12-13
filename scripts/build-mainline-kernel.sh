@@ -246,6 +246,8 @@ apply_unless 'release_votes_in_sleep' \
 	drivers/pinctrl/qcom/pinctrl-sm8550-lpass-lpi.c lpass-lpi-release-votes-in-sleep.patch
 apply_unless 'release_votes_in_sleep' \
 	sound/soc/codecs/lpass-va-macro.c lpass-va-macro-release-votes-in-sleep.patch
+apply_unless 'release_votes_when_idle' \
+	sound/soc/codecs/lpass-va-macro.c lpass-va-macro-release-votes-when-idle.patch
 apply_unless 'release_in_sleep' \
 	drivers/tty/serial/qcom_geni_serial.c geni-serial-release-in-sleep.patch
 apply_unless 'qcom,no-auto-boot' \
@@ -290,6 +292,8 @@ apply_unless 'defer_hpd_until_resume' \
 	drivers/gpu/drm/msm/dp/dp_drm.h msm-dp-defer-oob-hpd-until-resume.patch
 apply_unless 'DP PHY init failed' \
 	drivers/gpu/drm/msm/dp/dp_display.c msm-dp-check-phy-init.patch
+apply_unless 'oob_hpd_only' \
+	drivers/gpu/drm/msm/dp/dp_display.c msm-dp-oob-hpd-only.patch
 if ! grep -q 'drm_bridge_connector_should_send_hotplug' \
 	"$kernel_tree/drivers/gpu/drm/display/drm_bridge_connector.c"; then
 	git -C "$kernel_tree" apply \
@@ -351,6 +355,8 @@ apply_unless 'Export the DT rotation and front/back location to libcamera' \
 	drivers/media/i2c/hi847.c hi847-libcamera-compliance.patch
 apply_unless 'Powered off by system suspend' \
 	drivers/media/i2c/hi847.c hi847-power-off-for-system-sleep.patch
+apply_unless 'idle_power_off' \
+	drivers/media/i2c/hi847.c hi847-idle-power-off.patch
 
 install -m 0644 "$repo/kernel/include/linux/samsung_wacom.h" \
 	"$kernel_tree/include/linux/samsung_wacom.h"
