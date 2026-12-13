@@ -407,6 +407,60 @@ raised a Host System Error and every device failed with `-108`.
 the devices are reset-resumed and keep working.  The "invalid context state
 for evaluate context command" warnings on resume are harmless.
 
+## Awake deep idle and fast wake (2026-12-13)
+
+Goal: the SoC's deep states (AOSD/CXSD) with the screen off while awake,
+as Android does, and a near-instant wake.
+
+### Deep idle while awake
+
+The CPU cluster already reaches its deepest state awake (cluster S1).
+AOSD, CXSD and DDR self-refresh never happened: drivers kept power-rail
+and XO votes that system sleep releases but idle did not.  Found with the
+screen off (Mutter `PowerSaveMode=3`), `pm_genpd_summary`, `clk_summary`
+and `pm_test=freezer` (freezes user space, leaves devices running;
+`pm_test=devices` hung the tablet, do not use it):
+
+| Hold (screen off, awake) | Fix | Default |
+|---|---|---|
+| hi847 (ultra-wide) MCLK: cam_cc, MMCX and MXC | `hi847.idle_power_off`: off 5 s after the last stream | on |
+| va_macro LPASS_HW_MACRO/DCODEC votes | `snd_soc_lpass_va_macro.release_votes_when_idle` | on |
+| DP HPD block held the DP controller, disp_cc, MMCX with nothing plugged in | `msm.oob_hpd_only` (HPD comes from USB-PD) | on |
+| DSI PHY `iface` kept prepared as a pm_clk: disp_cc, MMCX | `msm.unprepare_iface_when_idle` | on |
+| dw9808 rear focus motor powered while libcamera has it open (all session) | powered while the rear sensor streams; `dw9808_vcm.power_on_open` | off (=new behaviour) |
+| UART kernel console (CX level 64, never powered down) | `console=ttyMSM0` removed from the vendor_boot cmdline | removed |
+
+With all of them: CX vote 0, MMCX and MXC off, yet still no AOSD/CXSD.
+What remains holds XO: the Wi-Fi PCIe link's pipe/refclk/AXI clocks (on
+while the link is up, even with ath11k unbound), USB in device role with
+nothing attached, UFS while in use, and the Bluetooth UART while the S Pen
+is connected.  Android hands the PCIe votes to the ADSP while the link
+idles (Qualcomm "DRV"); mainline has nothing like it.  Not pursued: a much
+larger job (protocol from Samsung's kernel source, ath11k side, firmware
+cooperation) for little gain once sleep wakes fast.
+
+Wake-ups awake with the screen off (for later): the fingerprint overlay's
+50 ms poll in gnome-shell, iio-sensor-proxy streaming the ADSP sensors
+nobody reads, `galaxy-companion-hardware` writing dconf every second,
+ath11k's 62/s monitor-ring timer.
+
+### Resume time
+
+`pm_print_times`, 30-60 s RTC sleeps:
+
+| | Suspend devices | Resume devices |
+|---|---|---|
+| Before | ~860 ms | ~1.7 s |
+| Focus motor fix | ~280 ms | ~1.64 s |
+
+ath11k is now ~1.53 s of the resume: the default suspend powers the chip
+down and boots its firmware again (`pci_pm_resume_early` 1.17 s,
+`pci_pm_resume` 0.36 s).  WoW suspend (`ath11k.wow_suspend`, off) keeps
+the firmware running: early resume 7 ms and full CXSD in sleep on the
+first test, but on the second the firmware crashed in M3 (`MHI_CB_EE_RDDM`)
+and Wi-Fi stayed dead until a reboot, so it stays off.  Next: bring Wi-Fi
+up in the background so the wake does not wait for it.
+
 ## Missing / to do
 
 - [x] Live-test `sleep_charge_off` and `sleep_power_off` on the flashed kernel,
