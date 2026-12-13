@@ -222,6 +222,10 @@ apply_unless 'rpmh_regulator_sleep_off' \
 	drivers/regulator/qcom-rpmh-regulator.c rpmh-regulator-sleep-off.patch
 apply_unless 'rpmh_regulator_sleep_lpm' \
 	drivers/regulator/qcom-rpmh-regulator.c rpmh-regulator-sleep-lpm.patch
+# Devices on a USB-C hub/dock died after every system sleep until replugged:
+# the dwc3 core is powered off, so the xHCI must be reset, not restored.
+apply_unless 'xhci_power_lost' \
+	drivers/usb/dwc3/core.h dwc3-reset-xhci-after-power-loss.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
