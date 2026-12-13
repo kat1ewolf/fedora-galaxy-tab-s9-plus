@@ -1,0 +1,31 @@
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2646,6 +2646,18 @@
+ }
+ EXPORT_SYMBOL(ath11k_core_pre_init);
+ 
++/*
++ * The default suspend powers the chip down and boots its firmware again at
++ * resume, which takes ~1.6 s of every system resume (on the Galaxy Tab S9+,
++ * ~90 % of it).  WoW suspend keeps the firmware running; upstream chooses it
++ * only for the laptops in ath11k_pm_quirk_table.  wow_suspend chooses it
++ * for this device at each suspend.
++ */
++static bool wow_suspend;
++module_param(wow_suspend, bool, 0644);
++MODULE_PARM_DESC(wow_suspend,
++		 "Suspend with the firmware kept running (WoW) instead of powering the chip down (default: off, under test)");
++
+ static int ath11k_core_pm_notify(struct notifier_block *nb,
+ 				 unsigned long action, void *nouse)
+ {
+@@ -2654,7 +2666,8 @@
+ 
+ 	switch (action) {
+ 	case PM_SUSPEND_PREPARE:
+-		ab->actual_pm_policy = ab->pm_policy;
++		ab->actual_pm_policy = READ_ONCE(wow_suspend) ?
++				       ATH11K_PM_WOW : ab->pm_policy;
+ 		break;
+ 	case PM_HIBERNATION_PREPARE:
+ 		ab->actual_pm_policy = ATH11K_PM_DEFAULT;
