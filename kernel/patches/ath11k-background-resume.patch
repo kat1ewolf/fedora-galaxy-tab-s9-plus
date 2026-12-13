@@ -1,0 +1,183 @@
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -1247,10 +1247,54 @@
+ 	return 0;
+ }
+ 
++/*
++ * After system sleep (default policy) the chip is powered up and its
++ * firmware booted before resume continues: ~1.5 s of every wake on the
++ * Galaxy Tab S9+.  With background_resume that happens in a work instead,
++ * so the system (and the screen) resumes without waiting.  mac80211 does
++ * not call the driver at resume when no interface is open (the port takes
++ * the interface down before sleep); starting it again, and regulatory
++ * updates, wait for the work.
++ */
++static bool background_resume = true;
++module_param(background_resume, bool, 0644);
++MODULE_PARM_DESC(background_resume,
++		 "Boot the firmware after system sleep in the background (default: on)");
++
++void ath11k_core_wait_bg_resume(struct ath11k_base *ab)
++{
++	if (READ_ONCE(ab->bg_resume_pending) &&
++	    !wait_for_completion_timeout(&ab->bg_resume_done, 15 * HZ))
++		ath11k_warn(ab, "timeout waiting for background resume\n");
++}
++EXPORT_SYMBOL(ath11k_core_wait_bg_resume);
++
++static int ath11k_core_resume_default(struct ath11k_base *ab);
++
++static void ath11k_core_bg_resume_work(struct work_struct *work)
++{
++	struct ath11k_base *ab = container_of(work, struct ath11k_base,
++					      bg_resume_work);
++	int ret;
++
++	ret = ath11k_hif_power_up(ab);
++	if (ret)
++		ath11k_warn(ab, "failed to power up hif in background resume: %d\n", ret);
++	else if ((ret = ath11k_core_resume_default(ab)))
++		ath11k_warn(ab, "failed background resume: %d\n", ret);
++
++	WRITE_ONCE(ab->bg_resume_pending, false);
++	complete_all(&ab->bg_resume_done);
++}
++
+ int ath11k_core_suspend(struct ath11k_base *ab)
+ {
+ 	int ret;
+ 
++	/* a wake shortly after the last one: let its firmware boot finish */
++	ath11k_core_wait_bg_resume(ab);
++	flush_work(&ab->bg_resume_work);
++
+ 	ret = ath11k_core_continue_suspend_resume(ab);
+ 	if (ret <= 0)
+ 		return ret;
+@@ -1294,6 +1338,15 @@
+ 		return 0;
+ 
+ 	reinit_completion(&ab->restart_completed);
++
++	ab->bg_resume_this_cycle = READ_ONCE(background_resume);
++	if (ab->bg_resume_this_cycle) {
++		reinit_completion(&ab->bg_resume_done);
++		WRITE_ONCE(ab->bg_resume_pending, true);
++		queue_work(system_unbound_wq, &ab->bg_resume_work);
++		return 0;
++	}
++
+ 	ret = ath11k_hif_power_up(ab);
+ 	if (ret)
+ 		ath11k_warn(ab, "failed to power up hif during resume: %d\n", ret);
+@@ -1377,6 +1430,9 @@
+ 	if (ab->actual_pm_policy == ATH11K_PM_WOW)
+ 		return ath11k_core_resume_wow(ab);
+ 
++	if (ab->bg_resume_this_cycle)
++		return 0;	/* ath11k_core_bg_resume_work() finishes it */
++
+ 	return ath11k_core_resume_default(ab);
+ }
+ EXPORT_SYMBOL(ath11k_core_resume);
+@@ -2732,6 +2788,8 @@
+ 
+ void ath11k_core_deinit(struct ath11k_base *ab)
+ {
++	flush_work(&ab->bg_resume_work);
++
+ 	mutex_lock(&ab->core_lock);
+ 
+ 	ath11k_core_pdev_destroy(ab);
+@@ -2794,6 +2852,8 @@
+ 	init_completion(&ab->htc_suspend);
+ 	init_completion(&ab->wow.wakeup_completed);
+ 	init_completion(&ab->restart_completed);
++	INIT_WORK(&ab->bg_resume_work, ath11k_core_bg_resume_work);
++	init_completion(&ab->bg_resume_done);
+ 
+ 	ab->dev = dev;
+ 	ab->hif.bus = bus;
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1080,6 +1080,12 @@
+ 
+ 	struct completion restart_completed;
+ 
++	/* background_resume: firmware boot after system sleep, in a work */
++	struct work_struct bg_resume_work;
++	struct completion bg_resume_done;
++	bool bg_resume_pending;
++	bool bg_resume_this_cycle;
++
+ #ifdef CONFIG_NL80211_TESTMODE
+ 	struct {
+ 		u32 data_pos;
+@@ -1285,6 +1291,7 @@
+ void ath11k_core_halt(struct ath11k *ar);
+ int ath11k_core_resume_early(struct ath11k_base *ab);
+ int ath11k_core_resume(struct ath11k_base *ab);
++void ath11k_core_wait_bg_resume(struct ath11k_base *ab);
+ int ath11k_core_suspend(struct ath11k_base *ab);
+ int ath11k_core_suspend_late(struct ath11k_base *ab);
+ void ath11k_core_pre_reconfigure_recovery(struct ath11k_base *ab);
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -6634,6 +6634,8 @@
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++	ath11k_core_wait_bg_resume(ab);
++
+ 	ath11k_mac_drain_tx(ar);
+ 	mutex_lock(&ar->conf_mutex);
+ 
+--- a/drivers/net/wireless/ath/ath11k/pci.c
++++ b/drivers/net/wireless/ath/ath11k/pci.c
+@@ -815,6 +815,19 @@
+ }
+ #endif
+ 
++static int ath11k_pci_resume_mhi_client(struct device *dev, void *unused)
++{
++	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
++	int ret;
++
++	if (!pm || !pm->resume_early)
++		return 0;
++	ret = pm->resume_early(dev);
++	if (ret)
++		dev_warn(dev, "background resume: %d\n", ret);
++	return 0;
++}
++
+ static int ath11k_pci_power_up(struct ath11k_base *ab)
+ {
+ 	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
+@@ -840,6 +853,14 @@
+ 	if (ab->hw_params.static_window_map)
+ 		ath11k_pci_select_static_window(ab_pci);
+ 
++	/* Background resume: the MHI client drivers (QRTR) ran their
++	 * resume_early before the firmware was up and could not prepare their
++	 * channels; run it again now, as the system resume would have.
++	 */
++	if (READ_ONCE(ab->bg_resume_pending))
++		device_for_each_child(&ab_pci->mhi_ctrl->mhi_dev->dev, NULL,
++				      ath11k_pci_resume_mhi_client);
++
+ 	return 0;
+ }
+ 
+--- a/drivers/net/wireless/ath/ath11k/reg.c
++++ b/drivers/net/wireless/ath/ath11k/reg.c
+@@ -52,6 +52,8 @@
+ 	struct ath11k *ar = hw->priv;
+ 	int ret;
+ 
++	ath11k_core_wait_bg_resume(ar->ab);
++
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_REG,
+ 		   "Regulatory Notification received for %s\n", wiphy_name(wiphy));
+ 

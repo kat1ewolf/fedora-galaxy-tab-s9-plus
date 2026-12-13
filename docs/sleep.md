@@ -458,8 +458,24 @@ down and boots its firmware again (`pci_pm_resume_early` 1.17 s,
 `pci_pm_resume` 0.36 s).  WoW suspend (`ath11k.wow_suspend`, off) keeps
 the firmware running: early resume 7 ms and full CXSD in sleep on the
 first test, but on the second the firmware crashed in M3 (`MHI_CB_EE_RDDM`)
-and Wi-Fi stayed dead until a reboot, so it stays off.  Next: bring Wi-Fi
-up in the background so the wake does not wait for it.
+and Wi-Fi stayed dead until a reboot, so it stays off.
+
+Instead the firmware boots in the background (`ath11k.background_resume`,
+on): resume_early queues the power-up and returns; the work also re-runs
+the MHI clients' resume_early (QRTR fails its own with -107 while the chip
+is still off, and QMI needs it); `drv_start` and the regulatory notifier
+wait for the work.  mac80211 only skips the driver at resume when no
+interface is open, and NetworkManager leaves `wlp1s0` up (no carrier) in
+sleep, so the `gts9p-wifi-down` sleep hook takes it down before sleep.
+Early resume 1.18 s → 8 ms.  Wi-Fi is back 9.1 s after the wake either
+way (6 cycles; NetworkManager waits ~4 s, then ~4.5 s to associate and get
+DHCP), so the background boot costs nothing there.
+
+With a USB hub attached the main resume phase is now the hub chain
+re-enumerating after the xHCI reset (root hub 0.13 s, hub 0.65 s,
+keyboard 0.63 s, serial): ~1.45 s.  Without one it is near zero.  Keeping
+the controller powered while a device is attached (USB wakeup) would
+avoid that, and let a key press wake the tablet; not tried yet.
 
 ## Missing / to do
 

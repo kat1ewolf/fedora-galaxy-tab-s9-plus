@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Background Wi-Fi resume (ath11k.background_resume): the firmware boots
+# after the wake instead of before it, but only if mac80211 has no open
+# interface to restart during resume.  NetworkManager leaves wlp1s0 up
+# (no carrier) when it sleeps, so take the ath11k interfaces down here; it
+# brings them up again after the wake, which waits for the firmware.
+case "$1" in
+	pre)
+		[ "$(cat /sys/module/ath11k/parameters/background_resume 2>/dev/null)" = Y ] || exit 0
+		for dev in /sys/class/net/*; do
+			case "$(readlink -f "$dev/device/driver" 2>/dev/null)" in
+				*/ath11k_pci) ip link set "${dev##*/}" down 2>/dev/null || true ;;
+			esac
+		done
+		;;
+esac
+exit 0

@@ -228,6 +228,8 @@ apply_unless 'xhci_power_lost' \
 	drivers/usb/dwc3/core.h dwc3-reset-xhci-after-power-loss.patch
 apply_unless 'wow_suspend' \
 	drivers/net/wireless/ath/ath11k/core.c ath11k-wow-suspend-switch.patch
+apply_unless 'background_resume' \
+	drivers/net/wireless/ath/ath11k/core.c ath11k-background-resume.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
