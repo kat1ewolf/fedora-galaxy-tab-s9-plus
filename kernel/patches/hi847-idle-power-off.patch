@@ -59,10 +59,10 @@
 + * and on again when the next stream starts, the same sequence as for
 + * system sleep.
 + */
-+static bool idle_power_off;
++static bool idle_power_off = true;
 +module_param(idle_power_off, bool, 0644);
 +MODULE_PARM_DESC(idle_power_off,
-+		 "Power the module off when idle (default: off, under test)");
++		 "Power the module off when idle (default: on)");
 +
 +static int hi847_runtime_suspend(struct device *dev)
 +{

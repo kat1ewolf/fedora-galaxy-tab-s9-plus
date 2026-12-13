@@ -36,10 +36,10 @@ struct dw9808_device {
  * streams (the sensor driver holds a runtime reference); focus set while it
  * is off is applied when it powers up.
  */
-static bool power_on_open = true;
+static bool power_on_open;
 module_param(power_on_open, bool, 0644);
 MODULE_PARM_DESC(power_on_open,
-		 "Power the motor while the subdev is open (default: on; off: only while the sensor streams, under test)");
+		 "Power the motor while the subdev is open (default: off: only while the sensor streams)");
 
 static inline struct dw9808_device *to_dw9808(struct v4l2_subdev *subdev)
 {

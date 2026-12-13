@@ -28,10 +28,10 @@
 + * whenever the macro runtime-suspends (no audio path uses it) and taken
 + * back first when it resumes.
 + */
-+static bool release_votes_when_idle;
++static bool release_votes_when_idle = true;
 +module_param(release_votes_when_idle, bool, 0644);
 +MODULE_PARM_DESC(release_votes_when_idle,
-+		 "Drop the LPASS macro/dcodec votes while runtime-suspended (default: off, under test)");
++		 "Drop the LPASS macro/dcodec votes while runtime-suspended (default: on)");
 +
  static int va_macro_runtime_suspend(struct device *dev)
  {

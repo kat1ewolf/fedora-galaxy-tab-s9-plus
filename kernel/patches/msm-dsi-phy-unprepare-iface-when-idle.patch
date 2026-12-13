@@ -48,10 +48,10 @@
 + * display off, so the SoC never reaches its deep idle states awake.  With
 + * unprepare_iface_when_idle it is unprepared while the PHY is suspended.
 + */
-+static bool unprepare_iface_when_idle;
++static bool unprepare_iface_when_idle = true;
 +module_param(unprepare_iface_when_idle, bool, 0644);
 +MODULE_PARM_DESC(unprepare_iface_when_idle,
-+		 "DSI PHY: unprepare the iface clock while suspended (default: off, under test)");
++		 "DSI PHY: unprepare the iface clock while suspended (default: on)");
 +
 +static int dsi_phy_runtime_suspend(struct device *dev)
 +{
