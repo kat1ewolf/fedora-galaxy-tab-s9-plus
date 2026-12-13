@@ -25,7 +25,21 @@ struct dw9808_device {
 	struct v4l2_subdev subdev;
 	struct regulator *vcc;
 	u16 position;
+	atomic_t open_refs;	/* runtime references taken by open() */
 };
+
+/*
+ * libcamera keeps the subdev open for the whole session, so powering up on
+ * open kept the motor (and the rear module's VIO) powered all the time and
+ * stepped the lens down and up again (~0.35 s each way) in every system
+ * sleep.  With power_on_open=0 the motor is powered only while its sensor
+ * streams (the sensor driver holds a runtime reference); focus set while it
+ * is off is applied when it powers up.
+ */
+static bool power_on_open = true;
+module_param(power_on_open, bool, 0644);
+MODULE_PARM_DESC(power_on_open,
+		 "Power the motor while the subdev is open (default: on; off: only while the sensor streams, under test)");
 
 static inline struct dw9808_device *to_dw9808(struct v4l2_subdev *subdev)
 {
@@ -122,13 +136,24 @@ static const struct v4l2_ctrl_ops dw9808_control_ops = {
 static int dw9808_open(struct v4l2_subdev *subdev,
 			struct v4l2_subdev_fh *fh)
 {
-	return pm_runtime_resume_and_get(subdev->dev);
+	struct dw9808_device *dw9808 = to_dw9808(subdev);
+	int ret;
+
+	if (!READ_ONCE(power_on_open))
+		return 0;
+	ret = pm_runtime_resume_and_get(subdev->dev);
+	if (!ret)
+		atomic_inc(&dw9808->open_refs);
+	return ret;
 }
 
 static int dw9808_close(struct v4l2_subdev *subdev,
 			 struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(subdev->dev);
+	struct dw9808_device *dw9808 = to_dw9808(subdev);
+
+	if (atomic_add_unless(&dw9808->open_refs, -1, 0))
+		pm_runtime_put(subdev->dev);
 	return 0;
 }
 

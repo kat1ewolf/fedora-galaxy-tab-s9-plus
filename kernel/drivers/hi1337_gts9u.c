@@ -6,6 +6,8 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
@@ -88,6 +90,9 @@ static const struct hi1337_variant hi1337_front_uw = {
 
 struct hi1337 {
 	struct device *dev;
+	struct device *lens;	/* "lens-focus" device, found at the first stream */
+	bool lens_looked_up;
+	bool lens_powered;
 	struct clk *clk;
 	struct regulator_bulk_data supplies[2];
 	struct gpio_desc *enable_gpio;
@@ -421,6 +426,38 @@ clear_streaming:
 	return ret;
 }
 
+/*
+ * The focus motor ("lens-focus") is a separate device that powers up while
+ * its subdev is open, which libcamera keeps for the whole session.  Hold a
+ * runtime reference on it while streaming, so it is powered whenever the
+ * sensor needs it even when it no longer powers up on open
+ * (dw9808_vcm.power_on_open=0).
+ */
+static void hi1337_lens_power(struct hi1337 *sensor, bool on)
+{
+	if (!sensor->lens_looked_up) {
+		struct device_node *np = of_parse_phandle(sensor->dev->of_node,
+							  "lens-focus", 0);
+
+		sensor->lens_looked_up = true;
+		if (np) {
+			sensor->lens = bus_find_device_by_of_node(&i2c_bus_type, np);
+			of_node_put(np);
+		}
+	}
+	if (!sensor->lens || sensor->lens_powered == on)
+		return;
+	if (on) {
+		if (pm_runtime_resume_and_get(sensor->lens)) {
+			dev_warn(sensor->dev, "could not power the focus motor\n");
+			return;
+		}
+	} else {
+		pm_runtime_put(sensor->lens);
+	}
+	sensor->lens_powered = on;
+}
+
 static int hi1337_set_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct hi1337 *sensor = to_hi1337(sd);
@@ -437,11 +474,14 @@ static int hi1337_set_stream(struct v4l2_subdev *sd, int enable)
 		ret = hi1337_start_streaming(sensor);
 		if (ret)
 			hi1337_power_off(sensor);
+		else
+			hi1337_lens_power(sensor, true);
 	} else {
 		ret = hi1337_write_reg(sensor, HI1337_REG_MODE_SELECT,
 				       HI1337_MODE_STANDBY);
 		sensor->streaming = false;
 		hi1337_power_off(sensor);
+		hi1337_lens_power(sensor, false);
 	}
 
 unlock:
@@ -674,6 +714,8 @@ static void hi1337_remove(struct i2c_client *client)
 	v4l2_ctrl_handler_free(&sensor->ctrl_handler);
 	if (sensor->streaming)
 		hi1337_power_off(sensor);
+	hi1337_lens_power(sensor, false);
+	put_device(sensor->lens);
 	mutex_destroy(&sensor->mutex);
 }
 
