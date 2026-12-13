@@ -396,6 +396,17 @@ goes back to the top of the list.
 If it passes, the resets are either fixed or rarer than this test can show,
 and the question is put off until more sleeps have been logged.
 
+## USB devices after sleep (fixed 2026-12-13, kernel 823)
+
+Devices on a USB-C hub (keyboard, hub) stopped working after every sleep
+until replugged.  System sleep powers the dwc3 core off (wakeup is not
+enabled), but `xhci_resume()` still restored the controller's saved state:
+the controller then fetched a garbage address (SMMU fault on SID 0x40),
+raised a Host System Error and every device failed with `-108`.
+`dwc3-reset-xhci-after-power-loss.patch` tells the xHCI to reset instead;
+the devices are reset-resumed and keep working.  The "invalid context state
+for evaluate context command" warnings on resume are harmless.
+
 ## Missing / to do
 
 - [x] Live-test `sleep_charge_off` and `sleep_power_off` on the flashed kernel,
