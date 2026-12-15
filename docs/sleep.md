@@ -396,6 +396,18 @@ goes back to the top of the list.
 If it passes, the resets are either fixed or rarer than this test can show,
 and the question is put off until more sleeps have been logged.
 
+## USB keyboard wake (2026-12-14, kernel 838)
+
+A key on a USB keyboard wakes the tablet: `wakeup-source` on the USB
+controller, enabled before each sleep by `gts9p-usb-wakeup` only while a
+keyboard is attached (the keyboard, its hubs and the controller).  With
+wakeup the core is kept, so the USB power domains must keep state:
+`usb30_prim_gdsc` and `usb3_phy_gdsc` were OFF_ON and the controller lost it
+(SMMU fault, Host System Error, keyboard dead until replugged);
+`gcc-sm8550-usb-gdsc-retention.patch` makes them RET_ON as on SM8650.
+Owner-confirmed.  Without a keyboard nothing changes.  Not measured yet:
+sleep power and CXSD with a keyboard attached.
+
 ## USB devices after sleep (fixed 2026-12-13, kernel 823)
 
 Devices on a USB-C hub (keyboard, hub) stopped working after every sleep

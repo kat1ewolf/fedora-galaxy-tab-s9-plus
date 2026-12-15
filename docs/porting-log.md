@@ -3388,3 +3388,44 @@ turbo (lval 175, `core_count` 1), and writing perf index 20 or 21 directly
 is accepted (`perf_state` reads it back) but the domain stays at lval 154
 (2.96 GHz) with no DCVSH throttling interrupt.  Something outside Linux
 (the firmware's turbo/power limits) holds it; unresolved.
+
+## 2026-12-13/14: fast wake, idle holds, USB wake, buttons, MTP, boot logo
+
+Kernels 823-838, gts9p-device 832-840, Galaxy Companion 144-147,
+umtprd 1.8.1, gnome-shell-extension-touchup 1.7.2.  Details in
+[sleep.md](sleep.md) ("Awake deep idle and fast wake").
+
+USB after sleep: the dwc3 core is powered off in suspend but the xHCI was
+restored, not reset (SMMU fault, Host System Error); `dwc3-reset-xhci-after-
+power-loss.patch`.  USB keyboard wake: `wakeup-source` on usb_1 and
+`gts9p-usb-wakeup` (wakeup only with a keyboard attached); the first try
+woke but lost the keyboard because usb30_prim_gdsc and usb3_phy_gdsc were
+OFF_ON, so `gcc-sm8550-usb-gdsc-retention.patch` sets RET_ON as SM8650 has.
+Owner-confirmed.  Sleep power with a keyboard attached not measured.
+
+Idle releases (hi847 power-off, va_macro votes, DP HPD block, DSI PHY iface
+clock, dw9808 powered with the rear sensor) on by default after owner tests
+of both cameras, audio and an external display; the UART console removed
+from the cmdline.  ath11k: WoW suspend crashed the firmware on the second
+try (off); the firmware now boots in the background after resume (8 sleep
+cycles, early resume 1.18 s -> 8 ms).  Wakeups: the fingerprint overlay's
+poll stops with the display off (owner-tested unlock), Companion's per-second
+dconf writes removed.  TouchUp claims the accelerometer for its floating
+rotate button (left as is, owner's choice).
+
+Boot splash: the bootloader's images are in `imagefv` (LZMA FV, signed:
+the warning screens stay) and `abl`'s LZMA section; `gts9p-boot-logo` reads
+the SAMSUNG and Galaxy wordmarks from `abl` read-only into
+`/var/lib/plymouth`, linked as the bgrt theme's fallback, at
+`plymouth.force-scale=1`.  Volume up = Escape on the console (boot log).
+One boot hung in the panel cold-boot suspend cycle (1 of 40; no log).
+
+Buttons: power (ubuntu-gts9u-powerkey, via Companion's TriggerMapping and a
+published state file) and volume (Companion grabs the key only while an
+action is set) double press and hold.  USB: `gts9p-usb-gadget` owns one
+composite gadget (adb + MTP) and the USB data switch.  First version rebound
+every 2 s (computer saw constant reconnects, adb offline); fixed, and bound
+only with a Type-C partner in device role (the UDC refuses with nothing
+attached).  umtprd needed its IPC queue within the unprivileged limit and
+the tablet must reconnect after Allow (KDE's kmtpd reads storages at
+connect only).  Owner-tested with KDE on Linux: files, adb and both prompts.
