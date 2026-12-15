@@ -3499,3 +3499,31 @@ GNSS.  Both are now served on Fedora:
 - After a restart of Droidloom its broker asked braun for the camera list.
   Still to check: a photo and a location fix inside an Android app (no
   camera or map app installed).
+
+## 2026-12-15: Droidloom camera release, vibration, App size (gts9p-device 1.0-875, galaxy-companion 1.0.1-150)
+
+Owner's test: camera and GPS work in Android apps; the camera stayed in use
+after the camera app closed, Android drew everything too large, and
+vibration was missing.
+
+- Camera: when Android closed its braun session the read failed
+  (ECONNRESET) and gts9p-braun's handler raised on an unset variable; the
+  exception dropped the socket watch without closing the camera, so PipeWire
+  kept the camera node running.  It now ends the session.  Checked with a
+  client that disconnects without Close: "closed", nodes back to idle.
+- Vibration: Droidloom plays Android's patterns through Phonewave's hapticd
+  (`org.hapticd.Haptics1` on the system bus).  `gts9p-hapticd` serves it as
+  timed pulses through Galaxy Companion's `Haptics1.Vibrate` (session bus,
+  1-1000 ms, the only user of the gpio-vibrator); on/off motor, so no
+  intensity.  Runs as the desktop user like gts9p-braun; callers in group
+  `input`.  Bus test: device listed, a three-step pattern played, a 3 s
+  pattern cancelled after 0.5 s.  After a Droidloom restart the broker no
+  longer reports "no vibrator".
+- Size: Droidloom lays windows out at 230 dpi per unit of display scale
+  (sized for phones), 460 dpi at GNOME's scale 2.  Galaxy Companion's
+  Subsystems page has App size (112-230; "Same as the desktop" is 160),
+  written to `~/.config/droidloom/density-v1.json`, which Droidloom applies
+  to open windows at once (scripts/test-android-density.py).  Set to 160
+  on the owner's tablet.
+- Still to check by the owner: the camera light/usage after closing the app,
+  vibration felt in an Android app, the new size and the setting.
