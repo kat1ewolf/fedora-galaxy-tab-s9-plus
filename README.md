@@ -12,39 +12,38 @@ like any Fedora system.
 
 ## Hardware compatibility
 
-| Component                                                         | Status | Summary                                                                                                            |
-| ----------------------------------------------------------------- | -----: | ------------------------------------------------------------------------------------------------------------------ |
-| Display                                                           |      ✅ | 120 Hz at 2800×1752, brightness, Night Light                                                                       |
-| Desktop                                                           |      ✅ | GNOME 51, Wayland, GDM and the first-run setup                                                                     |
-| GPU                                                               |      ✅ | Adreno 740 hardware acceleration (Mesa, Vulkan through Turnip)                                                     |
-| Touchscreen                                                       |      ✅ | Multitouch                                                                                                         |
-| S Pen writing                                                     |      ✅ | Hover, pressure, tilt, side button and palm rejection                                                              |
-| S Pen dock                                                        |      ✅ | Insertion, orientation and charging                                                                                |
-| S Pen BLE                                                         |      ✅ | Pairing, battery, air gestures and pointer mode                                                                    |
-| [Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion) |      ✅ | Device settings and dual boot                                                                                      |
-| Power and volume buttons                                          |      ✅ | Power, wake and volume                                                                                             |
-| Keyboard cover                                                    |      ❓ | Driver support for the S9+ covers (EF-DX810/815/820/825), untested                                                 |
-| Wi-Fi                                                             |      ✅ | QCA6490, ath11k, with Samsung's MAC address                                                                        |
-| Bluetooth                                                         |      ✅ | Pairing, audio and the S Pen                                                                                       |
-| Speakers                                                          |     🟡 | Tuned, with an equalizer; the amplifiers' protection runs with the tablet's own calibration, still being validated |
-| Microphones                                                       |      ✅ | Built-in microphones                                                                                               |
-| USB-C and Bluetooth audio                                         |      ✅ | Wired headphones and Bluetooth speakers                                                                            |
-| Vibration                                                         |      ✅ | On-screen keyboard and notifications                                                                               |
-| Cameras                                                           |      ✅ | Front, rear and ultra-wide, with autofocus, lens correction and noise reduction                                    |
-| Flashlight                                                        |      ✅ | Quick Settings toggle                                                                                              |
-| Fingerprint reader                                                |      ✅ | Login, unlock, enrolment and recognition                                                                           |
-| Rotation and ambient light                                        |      ✅ | Auto-rotate and automatic brightness                                                                               |
-| Compass, magnetometer                                             |      ✅ | Read by the sensor stack                                                                                           |
-| Battery                                                           |      ✅ | Percentage, charge limit and live readings in Galaxy Companion                                                     |
-| Charging                                                          |     🟡 | USB-PD up to 15 W with most chargers; PPS fast charging only partly working                                        |
-| Power modes                                                       |     🟡 | Power Saver, Balanced and Performance                                                                              |
-| Suspend / resume                                                  |     🟡 | Works; uses more battery while asleep than Android                                                                 |
-| USB host                                                          |      ✅ | Keyboards, mice and storage                                                                                        |
-| USB-C DisplayPort                                                 |      ✅ | External displays; audio over DisplayPort untested                                                                 |
-| adb debugging                                                     |      ✅ | Over USB and Wi-Fi, from Galaxy Companion                                                                          |
-| microSD                                                           |      ❓ | Untested                                                                                                           |
-| NPU, virtual machines                                             |      ❓ | Untested                                                                                                           |
-| GPS                                                               |      ❌ | Not supported                                                                                                      |
+| Component                                                         | Status | Summary                                                                                     |
+| ----------------------------------------------------------------- | -----: | ------------------------------------------------------------------------------------------- |
+| Display                                                           |      ✅ | 120 Hz at 2800×1752, brightness, Night Light                                                |
+| Desktop                                                           |      ✅ | GNOME 51, Wayland, GDM and the first-run setup                                              |
+| GPU                                                               |      ✅ | Adreno 740 hardware acceleration (Mesa, Vulkan through Turnip)                              |
+| Touchscreen                                                       |      ✅ | Multitouch                                                                                  |
+| S Pen writing                                                     |     🟡 | Hover, pressure, side button work, palm rejection and tilt are buggy                        |
+| S Pen dock                                                        |      ✅ | Insertion, orientation and charging                                                         |
+| S Pen BLE                                                         |      ✅ | Pairing, battery, air gestures and pointer mode                                             |
+| [Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion) |      ✅ | Device settings and dual boot                                                               |
+| Power and volume buttons                                          |      ✅ | Power, wake and volume                                                                      |
+| Keyboard cover                                                    |      ❓ | Driver support for the S9+ covers (EF-DX810/815/820/825), untested                          |
+| Wi-Fi                                                             |      ✅ | QCA6490, ath11k, with Samsung's MAC address                                                 |
+| Bluetooth                                                         |      ✅ | Pairing, audio and the S Pen                                                                |
+| Speakers                                                          |      ✅ | Tuned, with an equalizer; the amplifiers' protection runs with the tablet's own calibration |
+| Microphones                                                       |      ✅ | Built-in microphones                                                                        |
+| USB-C and Bluetooth audio                                         |      ✅ | Wired headphones and Bluetooth speakers                                                     |
+| Vibration                                                         |      ✅ | On-screen keyboard and notifications                                                        |
+| Cameras                                                           |      ✅ | Front, rear and ultra-wide, with autofocus, lens correction and noise reduction             |
+| Flashlight                                                        |      ✅ | Quick Settings toggle                                                                       |
+| Fingerprint reader                                                |      ✅ | Login, unlock, enrolment and recognition                                                    |
+| Rotation and ambient light                                        |      ✅ | Auto-rotate and automatic brightness                                                        |
+| Compass, magnetometer                                             |      ✅ | Read by the sensor stack                                                                    |
+| Battery                                                           |      ✅ | Percentage, charge limit and live readings in Galaxy Companion                              |
+| Charging                                                          |     🟡 | USB-PD up to 15 W with most chargers; PPS fast charging only partly working                 |
+| Power modes                                                       |     🟡 | Power Saver, Balanced and Performance                                                       |
+| Suspend / resume                                                  |      ✅ | Works as well as it probably will get                                                       |
+| USB host                                                          |      ✅ | Keyboards, mice and storage                                                                 |
+| USB-C DisplayPort                                                 |      ✅ | External displays; audio over DisplayPort untested                                          |
+| microSD                                                           |      ✅ | Works as expected, mounts as a volune                                                       |
+| NPU, virtual machines                                             |      ❓ | Untested                                                                                    |
+| GPS                                                               |      ❌ | Not supported                                                                               |
 
 ✅ working on the physical tablet · 🟡 partly working or still being
 validated · ❌ unavailable · ❓ not tested
