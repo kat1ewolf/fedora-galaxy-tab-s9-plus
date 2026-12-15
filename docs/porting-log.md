@@ -3476,3 +3476,26 @@ again ("the address did not take").  The three boots before applied it after
 1-2 s; not related to GPS.  The helper now sets it up to three times, 10 s
 each (stub-tested: first try, retry, never).  Reboot after installing:
 applied after 1 s, Bluetooth on, GPS's LOC up.
+
+## 2026-12-15: cameras and GPS for Droidloom (gts9p-device 1.0-873, gts9p-gnss 1.0-872)
+
+Droidloom's device broker takes cameras from braun's `org.braun.Camera1`
+and positions from dmail's `org.dmail.Location1` on the system bus
+(Phonewave services); without them Android hears there is no camera and no
+GNSS.  Both are now served on Fedora:
+
+- `gts9p-gnssd` serves Location1 next to the NMEA socket, for the new
+  `dmail` group (the desktop user; others get "Access denied").  As root:
+  searching, then fixed at 3.5 m with 35 satellites on four systems, off
+  again after Stop (docs/gps.md).
+- `gts9p-braun` (gts9p-device) serves Camera1 from the PipeWire cameras as
+  the desktop user, like the camera relays: 3200x2400 BGRA per camera,
+  1600x1200 previews in memfd slots, JPEGs from the full frame (quality 85:
+  92 came within 2% of Droidloom's width x height JPEG buffer).  A test
+  client on all three cameras: open 0.15 s, first preview 0.6-0.9 s, 30 fps,
+  3200x2400 JPEG 5.1-5.3 MB in 0.2 s, 1920x1080 crop in 0.1 s.
+- First boot with the packages: braun started before WirePlumber listed the
+  cameras and kept none; it now looks again every 5 s for two minutes.
+- After a restart of Droidloom its broker asked braun for the camera list.
+  Still to check: a photo and a location fix inside an Android app (no
+  camera or map app installed).
