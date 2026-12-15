@@ -30,10 +30,8 @@ All from mainline:
 | Firmware | `modem.mdt`/`.bNN`, `modem_dtb.mdt`/`.bNN`, `modem_pr/` copied from the `modem` partition into `/usr/lib/firmware/qcom/sm8550/` |
 | A location client | The modem's QMI LOC service; `qmicli` (libqmi) to test, then a daemon feeding GeoClue |
 
-The modem is not started at boot (`qcom,no-auto-boot`) while this is being
-tested; it is started by hand:
-`echo start > /sys/class/remoteproc/remoteprocN/state` (N: the one named
-`4080000.remoteproc`).
+The kernel does not start the modem itself (`qcom,no-auto-boot`); rmtfs
+does, once it can serve the modem's storage (below).
 
 ## Bring-up so far (2026-12-15, kernel 854)
 
