@@ -157,6 +157,48 @@ for; then the other host services by elimination.
   Next candidate: linux-msm's `diag-router` (not packaged in Fedora; built
   from source) running before the modem starts.
 
+### Found: the location task waits for the MINK gateway to QTEE (2026-12-15)
+
+- **DIAG:** linux-msm `diag-router` (built from source, 23c12c1, with one
+  fix: "set all message masks" broadcast a NULL range and crashed it) run
+  before the modem: the modem then registers its DIAG services like on One
+  UI, so its service list matches One UI's except LOC.  Not the gate, but
+  it gives the modem's debug messages: a small raw logger on diag-router's
+  socket turns all message masks on before the modem boots.  Compressed
+  (QShrink 4) messages decode with `image/kailua/qdsp6m.qdb` from the
+  modem partition (zlib after a 64-byte header; `hash:mask:ssid:line:file:
+  text` lines).
+- **The GNSS engine runs** (navigation solution, almanac loading from EFS,
+  GNSS time at 17.8 s), but the LOC middleware (`loc_task.c`, SSID 86)
+  keeps logging `qteecom_get_srv_addr failed, check if ssgtzd is running`
+  and `QTEECOM_CONNECT Timer Expired. Reconnect Qteecom`: it connects to
+  QRTR service **5013** (v1, instance 1) before it registers LOC.  One UI
+  serves 5013 with Qualcomm's `ssgtzd` (QWES): a MINK IPC gateway that
+  hands the modem a `CTunnelInvokeMgr` object (UID 124) from QTEE.  The
+  task uses it for PCS (`GnssEnabledByPcs`, secure mode) and IPFM feature
+  licensing (eDGNSS, QPPE).
+- The modem's first request on 5013 is a MinkSocket invoke: `open(124)` on
+  handle 0 (`IMinkModemOpener`).
+- Open-source pieces for the same job: Qualcomm's `minkipc` (BSD-3-Clear)
+  has the MinkSocket QRTR transport, `libminkadaptor` (QTEE through the
+  kernel's `qcomtee` driver) and a `MinkModemOpener` (5013/1/1), and
+  `quic-teec` the QTEE user library; headers are generated with
+  `mink-idl-compiler` (built from source, not the release binary).
+- **Mainline QTEE works on this SoC:** with `CONFIG_QCOMTEE=y` the kernel
+  logs `qcomtee: QTEE version 5.2.0` and `/dev/tee0` appears.
+- `gts9p-minkgw` (work in progress): a small gateway on MinkSocket +
+  libminkadaptor that publishes 5013/1/1 and answers `open(124)` from
+  QTEE's client environment.  The public MinkSocket needs a few things
+  filled in to build: generated IDL headers, an `IPrimordial` IDL
+  reconstructed from its use, `GENERIC_HANDLE` 0 and `PRIMORDIAL_HANDLE`
+  1023 (the table is 1024 long, primordial is the last entry), the
+  `REMOTE_SHAREMM` sources, and `SMCINVOKE_QRTR` beside
+  `VNDR_SMCINVOKE_QRTR` (`SockAgnostic.c` uses both).
+
+Ruled out on the way: memshare (announced before boot, never contacted)
+and the file server (same requests as on One UI at the same time; only
+`unlink` of `mcfg.tmp` differs).
+
 Earlier plan: One UI's kernel log from boot (`dmesg` as root soon after boot, IPA,
 GSI and PIL lines), to see how and when One UI loads `ipa_fws`.  Then the
 same service list on One UI (a static `qrtr-lookup`, built from
