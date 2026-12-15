@@ -2120,9 +2120,10 @@
 &ipa {
 	/*
 	 * TrustZone refuses to load ipa_fws (PAS 15) from Linux (-22, in either
-	 * carveout): testing whether it is already running from the boot chain.
+	 * carveout) and the boot chain does not load it ("GSI has not been
+	 * enabled" with "skip"): testing whether the modem loads it.
 	 */
-	qcom,gsi-loader = "skip";
+	qcom,gsi-loader = "modem";
 	status = "okay";
 };
 
