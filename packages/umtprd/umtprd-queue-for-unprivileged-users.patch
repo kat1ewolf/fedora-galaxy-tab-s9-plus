@@ -1,0 +1,13 @@
+--- a/src/msgqueue.c	2026-12-14 20:19:51.184879565 -0800
++++ b/src/msgqueue.c	2026-12-14 20:19:51.192509171 -0800
+@@ -58,7 +58,9 @@
+ 
+ static struct mq_attr qattrs = {
+   0,  // flags
+-  20, // max number of messages on the queue
++  10, // max number of messages on the queue: the default fs.mqueue.msg_max,
++      // the most an unprivileged process may ask for (gts9p: umtprd runs as the
++      // session user, which needs no root to answer -cmd:lock/unlock)
+   MAX_MSG_SIZE,
+   0   // number of messages currently on the queue
+ };
