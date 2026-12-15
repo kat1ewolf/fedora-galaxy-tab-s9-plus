@@ -16,7 +16,15 @@ For that to hold, the other two owners are told to keep their hands off:
 The long press invokes org.gnome.SessionManager.Shutdown on the active user's
 session bus, which is the same call gnome-session-quit --power-off makes: the
 dialog with the sixty second countdown, not an immediate power off.
+
+Galaxy Companion can give a double press and the long press their own
+actions (System > Buttons).  It publishes which of the two have one in the
+user's runtime directory, and runs them through its TriggerMapping method.
+With "Do nothing" this daemon behaves exactly as before: in particular a
+press that suspends is delayed (DOUBLE_PRESS_S) only while a double press
+action is set.
 """
+import json
 import fcntl
 import os
 import re
@@ -43,6 +51,9 @@ BUS_VIRTUAL = 0x06
 # Held for longer than this and it is a long press.  Short enough to feel
 # deliberate, long enough that nobody triggers it while meaning to suspend.
 LONG_PRESS_MS = 1200
+
+# A second press within this after the first is a double press.
+DOUBLE_PRESS_S = 0.35
 
 # A wake press is queued in evdev and reaches us after userspace thaws. Identify
 # it from both the time spent in suspend and the kernel's recorded wake IRQ.
@@ -298,7 +309,46 @@ def cancel_pending_suspend():
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def companion_actions():
+    """{'double': bool, 'hold': bool}: power-button gestures with an action in
+    Galaxy Companion for the active user (none without the app)."""
+    who = active_session()
+    if who is None:
+        return {}
+    try:
+        with open("/run/user/%s/galaxy-companion/power-button.json" % who[0]) as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def companion_trigger(gesture):
+    """Run Galaxy Companion's action for a power-button gesture."""
+    who = active_session()
+    if who is None:
+        return False
+    uid, user = who
+    log("%s: running Galaxy Companion's action" % gesture)
+    try:
+        out = subprocess.check_output(
+            ["runuser", "-u", user, "--",
+             "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus" % uid,
+             "gdbus", "call", "--session",
+             "--dest", "io.github.agcarbajo.GalaxyCompanion.Hardware",
+             "--object-path", "/io/github/agcarbajo/GalaxyCompanion/Hardware",
+             "--method", "io.github.agcarbajo.GalaxyCompanion.Hardware.TriggerMapping",
+             "button-power-" + gesture],
+            text=True, timeout=5, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log("Galaxy Companion did not run the %s action: %s" % (gesture, exc))
+        return False
+    return "true" in out
+
+
 def long_press():
+    if companion_actions().get("hold") and companion_trigger("hold"):
+        return
     who = active_session()
     if who is None:
         # No desktop to ask.  Do nothing rather than power off behind the
@@ -335,6 +385,12 @@ def main():
         woke_display = None
         suspended_at = None
         last_suspend_offset = suspend_offset()
+        # Double press: the suspend a single press asked for, held back until
+        # DOUBLE_PRESS_S has passed; when the last press woke the tablet or
+        # its display; and whether the press now down is a second one.
+        deferred_suspend = None
+        woke_at = None
+        second_press = False
         while True:
             # When the key is down, wake up in time to fire the long press
             # without waiting for the release.
@@ -342,6 +398,9 @@ def main():
             if pressed_at is not None and not fired:
                 remaining = LONG_PRESS_MS / 1000.0 - (time.monotonic() - pressed_at)
                 timeout = max(remaining, 0)
+            if deferred_suspend is not None:
+                remaining = max(deferred_suspend - time.monotonic(), 0)
+                timeout = remaining if timeout is None else min(timeout, remaining)
 
             watch.ensure()
             sources = [dev] + ([watch.proc.stdout] if watch.proc else [])
@@ -355,7 +414,12 @@ def main():
                 if (pressed_at is not None and not fired and
                         time.monotonic() - pressed_at >= LONG_PRESS_MS / 1000.0):
                     fired = True
+                    second_press = False
                     long_press()
+                if (deferred_suspend is not None and
+                        time.monotonic() >= deferred_suspend):
+                    deferred_suspend = None
+                    suspended_at = short_press()
                 continue
 
             data = dev.read(EVENT_SIZE)
@@ -382,6 +446,7 @@ def main():
                         "(observed %.3f s asleep, IRQ %s)" %
                         (externally_observed_sleep, irq))
                     send_wake(wake_fd)
+                    woke_at = now
                     suspended_at = None
                     pressed_at = None
                     fired = True        # swallow the matching release too
@@ -392,6 +457,7 @@ def main():
                         log("ignoring the press that woke us "
                             "(slept %.3f s, IRQ %s)" % (slept, irq))
                         send_wake(wake_fd)
+                        woke_at = now
                         suspended_at = None
                         pressed_at = None
                         fired = True    # swallow the matching release too
@@ -408,11 +474,21 @@ def main():
                         (slept, irq_name(irq)))
                     suspended_at = None
                 pressed_at = now
+                # A second press: on the heels of one that would suspend, or
+                # of the one that woke the tablet or lit its display.
+                second_press = deferred_suspend is not None or (
+                    woke_at is not None and now - woke_at <= DOUBLE_PRESS_S + 0.25 and
+                    bool(companion_actions().get("double")))
+                deferred_suspend = None
+                woke_at = None
                 # Decided at the key-down, before the compositor reacts.
                 woke_display = watch.press_wakes(now)
                 fired = False
             elif value == 0:            # up
-                if pressed_at is not None and not fired:
+                if pressed_at is not None and not fired and second_press:
+                    second_press = False
+                    companion_trigger("double")
+                elif pressed_at is not None and not fired:
                     # A press on a dark screen means "show me the screen",
                     # as on Android - e.g. after something other than this
                     # key woke the tablet and the desktop left it blank.
@@ -421,6 +497,9 @@ def main():
                     if woke_display:
                         log("short press on a blank display: waking it")
                         send_wake(wake_fd)
+                        woke_at = pressed_at
+                    elif companion_actions().get("double"):
+                        deferred_suspend = time.monotonic() + DOUBLE_PRESS_S
                     else:
                         suspended_at = short_press()
                 pressed_at = None
