@@ -26,6 +26,7 @@ written its USB descriptors (ep1 exists), and again after one restarts.
     gts9p-usb-gadget status          what is wanted and what is there
 """
 import fcntl
+import hashlib
 import os
 import pwd
 import subprocess
@@ -57,6 +58,21 @@ def read(path, default=""):
         return Path(path).read_text().strip()
     except OSError:
         return default
+
+
+def computer_attached():
+    """Something we can be a USB device for is attached: the Type-C port has
+    a partner and is in the device role.  The controller refuses a gadget
+    (ENODEV) with nothing attached on this tablet.  Without Type-C state
+    (another device), assume yes."""
+    ports = list(Path("/sys/class/typec").glob("port[0-9]"))
+    if not ports:
+        return True
+    return any(Path(f"{port}-partner").exists() and "[device]" in read(port / "data_role")
+               for port in ports)
+
+
+_last_bind_error = None
 
 
 def udc_name():
@@ -196,14 +212,15 @@ def create(functions):
         write(GADGET / "idVendor", f"0x{vendor:04x}")
         write(GADGET / "idProduct", f"0x{product:04x}")
     model = read("/proc/device-tree/model", "Linux tablet").replace("\0", "") or "Linux tablet"
-    write(GADGET / "strings/0x409/manufacturer", "Samsung")
-    write(GADGET / "strings/0x409/product", model)
     # Stable for this installation without naming the hardware's own serial.
-    serial = subprocess.run(["sha256sum"], input=read("/etc/machine-id").encode(),
-                            capture_output=True).stdout.decode()[:16]
-    write(GADGET / "strings/0x409/serialnumber", serial)
-    write(CONFIG / "strings/0x409/configuration", ",".join(sorted(functions)))
-    write(CONFIG / "MaxPower", "500")
+    serial = hashlib.sha256((read("/etc/machine-id") + "\n").encode()).hexdigest()[:16]
+    for path, value in ((GADGET / "strings/0x409/manufacturer", "Samsung"),
+                        (GADGET / "strings/0x409/product", model),
+                        (GADGET / "strings/0x409/serialnumber", serial),
+                        (CONFIG / "strings/0x409/configuration", ",".join(sorted(functions))),
+                        (CONFIG / "MaxPower", "500")):
+        if read(path) != value:
+            write(path, value)
 
 
 def function_user(name):
@@ -215,16 +232,21 @@ def function_user(name):
 
 
 def add_function(name, user):
-    unbind()
+    """The function, its FunctionFS mount and its link into the configuration.
+    A bound gadget is only unbound when something here has to change: doing
+    it on every pass disconnected the computer every INTERVAL."""
     function = GADGET / f"functions/ffs.{name}"
-    function.mkdir(exist_ok=True)
     mount = FFS / name
+    link = CONFIG / f"ffs.{name}"
+    if function.is_dir() and mounted(mount) and link.is_symlink():
+        return
+    unbind()
+    function.mkdir(exist_ok=True)
     mount.mkdir(parents=True, exist_ok=True)
     if not mounted(mount):
         entry = pwd.getpwnam(user)
         subprocess.run(["mount", "-t", "functionfs", "-o",
                         f"uid={entry.pw_uid},gid={entry.pw_gid}", name, str(mount)], check=True)
-    link = CONFIG / f"ffs.{name}"
     if not link.is_symlink():
         link.symlink_to(function)
 
@@ -251,14 +273,18 @@ def apply():
             except (OSError, KeyError, subprocess.CalledProcessError) as error:
                 log(f"cannot add {name} for {user}: {error}")
                 return
+        global _last_bind_error
         ready = all((FFS / name / "ep1").exists() for name in functions)
         udc = udc_name()
-        if ready and udc and not read(GADGET / "UDC"):
+        if ready and udc and not read(GADGET / "UDC") and computer_attached():
             try:
                 write(GADGET / "UDC", udc)
                 log(f"bound ({', '.join(sorted(functions))})")
+                _last_bind_error = None
             except OSError as error:
-                log(f"cannot bind {udc}: {error}")
+                if str(error) != _last_bind_error:     # once, not every INTERVAL
+                    log(f"cannot bind {udc}: {error}")
+                    _last_bind_error = str(error)
 
 
 def status():
