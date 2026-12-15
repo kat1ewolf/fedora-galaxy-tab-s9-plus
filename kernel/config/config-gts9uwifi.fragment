@@ -297,3 +297,6 @@ CONFIG_GUNYAH_IOEVENTFD=y
 # Rust is not needed for the bring-up kernel and would couple the build to a
 # newer toolchain than Ubuntu 24.04 currently ships.
 # CONFIG_RUST is not set
+
+# rmtfs serves the modem DSP its storage (GNSS, docs/gps.md); no module tree.
+CONFIG_QCOM_RMTFS_MEM=y

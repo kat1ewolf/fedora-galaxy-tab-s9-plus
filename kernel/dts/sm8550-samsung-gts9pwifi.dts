@@ -2098,6 +2098,20 @@
 	status = "okay";
 };
 
+/*
+ * The modem DSP (MPSS) runs on this Wi-Fi model too, as in One UI: it is the
+ * GNSS engine (docs/gps.md).  Same carveouts as One UI's modem PAS
+ * (mpss 0x8a800000, dtb 0x9b000000, dsm 0xd4d00000).  Firmware from the
+ * modem partition; rmtfs (read-only) and tqftpserv serve it.
+ */
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8550/modem.mdt",
+			"qcom/sm8550/modem_dtb.mdt";
+	/* Started on demand while the bring-up is tested (gts9p-gnss). */
+	qcom,no-auto-boot;
+	status = "okay";
+};
+
 &remoteproc_adsp {
 	firmware-name = "qcom/sm8550/adsp.mdt",
 			"qcom/sm8550/adsp_dtb.mdt";
