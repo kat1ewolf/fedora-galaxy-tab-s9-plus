@@ -1,14 +1,23 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
-"""gts9p-gnssd: NMEA from the SM-X810 modem's GNSS engine, for GeoClue.
+"""gts9p-gnssd: positions from the SM-X810 modem's GNSS engine.
 
 The modem's QMI location service (LOC, QRTR service 16) does the positioning
-(docs/gps.md).  This serves NMEA 0183 (GGA, RMC) on a unix stream socket that
-systemd passes in (gts9p-gnssd.socket), which GeoClue reads through its
-"nmea-socket" option.  A tracking session runs only while a reader is
-connected, so the engine is off when nothing wants a position.
+(docs/gps.md).  This passes its fixes on two ways:
+
+- NMEA 0183 (GGA, RMC) on the unix stream socket systemd passes in
+  (gts9p-gnssd.socket), which GeoClue reads through its "nmea-socket"
+  option;
+- org.dmail.Location1 on the system bus (dmail's interface, which
+  Droidloom's device broker reads for Android's GNSS service), for members
+  of the "dmail" group (D-Bus policy).
+
+One tracking session runs while a reader is connected or a bus client holds
+Start, so the engine is off when nothing wants a position.
 """
-import math, os, selectors, socket, struct, sys, time
+import math, os, socket, struct, sys, time
+
+from gi.repository import Gio, GLib
 
 AF_QIPCRTR = 42
 QRTR_NS = (1, 0xfffffffe)   # (QRTR_NODE_BCAST, QRTR_PORT_CTRL)
@@ -16,13 +25,47 @@ QRTR_TYPE_NEW_SERVER, QRTR_TYPE_DEL_SERVER, QRTR_TYPE_NEW_LOOKUP = 4, 5, 10
 LOC_SERVICE = 16
 
 QMI_LOC_REG_EVENTS, QMI_LOC_START, QMI_LOC_STOP = 0x21, 0x22, 0x23
-QMI_LOC_EVENT_POSITION_REPORT = 0x24
-EVENT_POSITION_REPORT = 0x1
+QMI_LOC_EVENT_POSITION_REPORT, QMI_LOC_EVENT_GNSS_SV_INFO = 0x24, 0x25
+EVENT_POSITION_REPORT, EVENT_GNSS_SV_INFO = 0x1, 0x2
 SESSION_ID = 1
 # The modem only serves clients that name themselves like Qualcomm's HAL
 # (libloc_api_v02 registers as "MHAL", client type 1 = AFW).
 CLIENT_STR_ID, CLIENT_TYPE = b"MHAL", 1
 FIX_INTERVAL_MS = 1000
+# Without a report for this long the engine counts as searching again.
+FIX_STALE_S = 5
+
+BUS_NAME, BUS_PATH, BUS_INTERFACE = "org.dmail", "/org/dmail", "org.dmail.Location1"
+INTROSPECTION = """
+<node>
+  <interface name="org.dmail.Location1">
+    <method name="Start"/>
+    <method name="Stop"/>
+    <property name="State" type="s" access="read"/>
+    <property name="SatellitesUsed" type="u" access="read"/>
+    <property name="SatellitesTracked" type="u" access="read"/>
+    <property name="Position" type="(ddddddx)" access="read"/>
+    <property name="Accuracies" type="(ddd)" access="read"/>
+    <property name="Satellites" type="a(sqsddddbbbb)" access="read"/>
+  </interface>
+</node>
+"""
+NAN = float("nan")
+
+# QMI LOC GNSS systems and Android's names; IDs are offset per system.
+SYSTEMS = {1: "gps", 2: "galileo", 3: "sbas", 5: "glonass", 6: "beidou",
+           7: "qzss", 8: "navic"}
+# QMI LOC signal type bits: Location1's band names and carrier frequencies.
+SIGNALS = {
+    0x1: ("L1 C/A", 1575.42e6), 0x2: ("L1C", 1575.42e6), 0x4: ("L2C", 1227.60e6),
+    0x8: ("L5", 1176.45e6), 0x10: ("G1", 1602.0e6), 0x20: ("G2", 1246.0e6),
+    0x40: ("E1", 1575.42e6), 0x80: ("E5a", 1176.45e6), 0x100: ("E5b", 1207.14e6),
+    0x200: ("B1I", 1561.098e6), 0x400: ("B1C", 1575.42e6), 0x800: ("B2I", 1207.14e6),
+    0x1000: ("B2a", 1176.45e6), 0x2000: ("L1 C/A", 1575.42e6),
+    0x4000: ("L1S", 1575.42e6), 0x8000: ("L2C", 1227.60e6),
+    0x10000: ("L5", 1176.45e6), 0x20000: ("L1 C/A", 1575.42e6),
+    0x40000: ("L5", 1176.45e6), 0x80000: ("B2a", 1176.45e6),
+}
 
 
 def log(*a):
@@ -42,6 +85,33 @@ def parse_tlvs(b):
     return out
 
 
+def number(system, svid, glonass_freq=0):
+    """A QMI LOC satellite ID as Android numbers it within its system."""
+    if system == 5:                       # GLONASS: slot 1-24, or channel + 100
+        if 1 <= svid <= 24:
+            return svid
+        if 65 <= svid <= 96:
+            return svid - 64
+        return 92 + glonass_freq if glonass_freq else None
+    if system == 2:
+        return svid - 300 if svid > 300 else svid
+    if system == 6:
+        return svid - 200 if svid > 200 else svid
+    if system == 8:
+        return svid - 400 if svid > 400 else svid
+    return svid
+
+
+def used_key(svid):
+    """A used-list ID as (system, number)."""
+    for low, high, system in ((1, 32, 1), (65, 96, 5), (120, 158, 3),
+                              (193, 202, 7), (201, 263, 6), (301, 336, 2),
+                              (401, 414, 8)):
+        if low <= svid <= high:
+            return (SYSTEMS[system], number(system, svid))
+    return None
+
+
 def nmea(body):
     cs = 0
     for c in body.encode():
@@ -59,21 +129,32 @@ def deg_min(v, width, hemis):
     return "%0*d%07.4f" % (width, d, m), h
 
 
+def finite(v):
+    return v if v is not None and math.isfinite(v) else NAN
+
+
 class Fix:
     def __init__(self, t):
         f = lambda k, fmt: struct.unpack("<" + fmt, t[k])[0] if k in t else None
         self.lat, self.lon = f(0x10, "d"), f(0x11, "d")
         self.hunc = f(0x12, "f")
         self.speed = f(0x18, "f")                 # m/s
+        self.speed_unc = f(0x19, "f")
         self.alt_ell, self.alt_msl = f(0x1a, "f"), f(0x1b, "f")
-        self.heading = f(0x20, "f")
-        self.hdop = struct.unpack_from("<fff", t[0x24])[1] if 0x24 in t else None
+        self.vunc = f(0x1c, "f")
+        self.heading, self.heading_unc = f(0x20, "f"), f(0x21, "f")
+        self.hdop = struct.unpack_from("<fff", t[0x24])[1] if len(t.get(0x24, b"")) >= 12 else None
         self.utc_ms = f(0x25, "Q")
-        self.nsv = t[0x2c][0] if 0x2c in t and t[0x2c] else 0
+        self.used = []
+        b = t.get(0x2c, b"")
+        if b:
+            n = min(b[0], (len(b) - 1) // 2)
+            self.used = list(struct.unpack_from("<%dH" % n, b, 1))
+
+    def valid(self):
+        return None not in (self.lat, self.lon, self.utc_ms, self.hunc)
 
     def sentences(self):
-        if self.lat is None or self.lon is None or self.utc_ms is None:
-            return b""
         ts = time.gmtime(self.utc_ms // 1000)
         hms = "%02d%02d%02d.%02d" % (ts.tm_hour, ts.tm_min, ts.tm_sec,
                                      self.utc_ms % 1000 // 10)
@@ -84,24 +165,58 @@ class Fix:
         sep = ("%.1f" % (self.alt_ell - self.alt_msl)
                if None not in (self.alt_ell, self.alt_msl) else "")
         gga = "GPGGA,%s,%s,%s,%s,%s,1,%02d,%s,%s,M,%s,M,," % (
-            hms, lat, ns, lon, ew, self.nsv, hdop, alt, sep)
+            hms, lat, ns, lon, ew, min(len(self.used), 99), hdop, alt, sep)
         knots = "%.2f" % (self.speed * 1.943844) if self.speed is not None else ""
         course = ("%.1f" % self.heading
-                  if self.heading is not None and not math.isnan(self.heading) else "")
+                  if self.heading is not None and math.isfinite(self.heading) else "")
         rmc = "GPRMC,%s,A,%s,%s,%s,%s,%s,%s,%02d%02d%02d,,,A" % (
             hms, lat, ns, lon, ew, knots, course,
             ts.tm_mday, ts.tm_mon, ts.tm_year % 100)
         return nmea(gga) + nmea(rmc)
 
+    def position(self):
+        # Android takes altitude above the WGS 84 ellipsoid.
+        return (self.lat, self.lon, float(self.hunc), finite(self.alt_ell),
+                finite(self.speed), finite(self.heading), int(self.utc_ms))
+
+    def accuracies(self):
+        return (finite(self.vunc), finite(self.speed_unc), finite(self.heading_unc))
+
+
+def satellites(t):
+    """Location1's satellite list from a GNSS SV info indication."""
+    b, sig = t.get(0x11, b""), t.get(0x12, b"")
+    if not b:
+        return []
+    n = min(b[0], (len(b) - 1) // 29)
+    out = []
+    for i in range(n):
+        (valid, system, svid, _health, status, info, elev, azim, snr,
+         gfreq) = struct.unpack_from("<IIHBIBfffB", b, 1 + 29 * i)
+        name = SYSTEMS.get(system)
+        num = number(system, svid, gfreq) if name else None
+        if num is None or status == 0:      # 0: not listed; 1 idle, 2 search, 3 track
+            continue
+        mask = struct.unpack_from("<Q", sig, 1 + 8 * i)[0] if len(sig) >= 9 + 8 * i else 0
+        band, freq = SIGNALS.get(mask, ("", NAN))
+        out.append([name, num, band, freq,
+                    snr if valid & 0x80 else NAN,
+                    elev if valid & 0x20 else NAN,
+                    azim if valid & 0x40 else NAN,
+                    status == 3, False, bool(info & 1), bool(info & 2)])
+    return out
+
 
 class Loc:
     """One QMI LOC client over QRTR."""
 
-    def __init__(self, server):
+    def __init__(self, server, on_message):
         self.server = server
         self.sock = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
         self.txn = 0
         self.running = False
+        self.watch = GLib.io_add_watch(self.sock.fileno(), GLib.IO_IN,
+                                       lambda *a: (on_message(self.read()), True)[1])
 
     def send(self, msg, tlvs):
         self.txn = self.txn % 0xffff + 1
@@ -110,7 +225,7 @@ class Loc:
 
     def start(self):
         self.send(QMI_LOC_REG_EVENTS,
-                  tlv(0x01, struct.pack("<Q", EVENT_POSITION_REPORT)) +
+                  tlv(0x01, struct.pack("<Q", EVENT_POSITION_REPORT | EVENT_GNSS_SV_INFO)) +
                   tlv(0x10, CLIENT_STR_ID) +
                   tlv(0x11, struct.pack("<I", CLIENT_TYPE)) +
                   tlv(0x12, b"\0"))
@@ -129,29 +244,200 @@ class Loc:
             log("tracking stopped")
 
     def close(self):
-        self.stop()
+        GLib.source_remove(self.watch)
         self.sock.close()
 
     def read(self):
-        """Return NMEA bytes for a position report, else b""."""
+        """(message ID, TLVs) of an indication, else None."""
         d, addr = self.sock.recvfrom(65536)
         if addr != self.server or len(d) < 7:
-            return b""
-        flags, txn, msg, n = struct.unpack_from("<BHHH", d)
+            return None
+        flags, _txn, msg, n = struct.unpack_from("<BHHH", d)
         t = parse_tlvs(d[7:7 + n])
         if flags == 2 and 0x02 in t:
             result, error = struct.unpack_from("<HH", t[0x02])
             if result:
                 log("LOC request 0x%02x failed: error %d" % (msg, error))
-            return b""
-        if flags != 4 or msg != QMI_LOC_EVENT_POSITION_REPORT or 0x01 not in t:
-            return b""
+            return None
+        return (msg, t) if flags == 4 else None
+
+
+class Daemon:
+    def __init__(self, listener):
+        self.listener = listener
+        self.readers = {}            # socket -> GLib watch
+        self.holders = {}            # bus name -> (hold count, watch id)
+        self.loc = None
+        self.bus = None
+        self.props = {"State": "unavailable", "SatellitesUsed": 0,
+                      "SatellitesTracked": 0,
+                      "Position": (NAN, NAN, NAN, NAN, NAN, NAN, 0),
+                      "Accuracies": (NAN, NAN, NAN), "Satellites": []}
+        self.used = set()
+        self.last_fix = 0.0
+        GLib.io_add_watch(listener.fileno(), GLib.IO_IN, self.accept)
+        self.ns = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+        self.ns.sendto(struct.pack("<IIIII", QRTR_TYPE_NEW_LOOKUP, LOC_SERVICE, 0, 0, 0),
+                       QRTR_NS)
+        GLib.io_add_watch(self.ns.fileno(), GLib.IO_IN, self.ns_message)
+        GLib.timeout_add_seconds(1, self.tick)
+        info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
+        Gio.bus_own_name(Gio.BusType.SYSTEM, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+                         lambda bus, name: self.bus_acquired(bus, info), None,
+                         lambda *a: log("cannot own %s on the system bus" % BUS_NAME))
+
+    # --- demand -------------------------------------------------------------
+    def wanted(self):
+        return bool(self.readers or self.holders)
+
+    def sync(self):
+        if self.loc and self.wanted() and not self.loc.running:
+            self.loc.start()
+            self.set(State="searching")
+        elif self.loc and not self.wanted() and self.loc.running:
+            self.loc.stop()
+            self.set(State="off", SatellitesUsed=0, SatellitesTracked=0, Satellites=[])
+
+    # --- NMEA readers -------------------------------------------------------
+    def accept(self, *_):
+        c, _ = self.listener.accept()
+        c.setblocking(False)
+        self.readers[c] = GLib.io_add_watch(c.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                                            lambda *a: self.reader_event(c))
+        self.sync()
+        return True
+
+    def drop_reader(self, c):
+        watch = self.readers.pop(c, None)
+        if watch is not None:
+            GLib.source_remove(watch)
+            c.close()
+            self.sync()
+
+    def reader_event(self, c):
+        try:
+            gone = not c.recv(4096)
+        except BlockingIOError:
+            return True
+        except OSError:
+            gone = True
+        if gone:
+            self.readers.pop(c, None)
+            c.close()
+            self.sync()
+            return False
+        return True
+
+    # --- the bus ------------------------------------------------------------
+    def bus_acquired(self, bus, info):
+        self.bus = bus
+        bus.register_object(BUS_PATH, info, self.method_call, self.get_property, None)
+
+    def method_call(self, bus, sender, path, iface, method, params, invocation):
+        if method == "Start":
+            count, watch = self.holders.get(sender, (0, None))
+            if watch is None:
+                watch = Gio.bus_watch_name_on_connection(
+                    bus, sender, Gio.BusNameWatcherFlags.NONE, None,
+                    lambda b, name: self.release(name, all_holds=True))
+            self.holders[sender] = (count + 1, watch)
+            self.sync()
+        elif method == "Stop":
+            self.release(sender)
+        invocation.return_value(None)
+
+    def release(self, sender, all_holds=False):
+        count, watch = self.holders.get(sender, (0, None))
+        if watch is None:
+            return
+        if count > 1 and not all_holds:
+            self.holders[sender] = (count - 1, watch)
+            return
+        del self.holders[sender]
+        Gio.bus_unwatch_name(watch)
+        self.sync()
+
+    def variant(self, name):
+        sig = {"State": "s", "SatellitesUsed": "u", "SatellitesTracked": "u",
+               "Position": "(ddddddx)", "Accuracies": "(ddd)",
+               "Satellites": "a(sqsddddbbbb)"}[name]
+        value = self.props[name]
+        if name == "Satellites":
+            value = [tuple(s) for s in value]
+        return GLib.Variant(sig, value)
+
+    def get_property(self, bus, sender, path, iface, name):
+        return self.variant(name)
+
+    def set(self, **changes):
+        changed = {k: v for k, v in changes.items() if self.props[k] != v}
+        self.props.update(changed)
+        if changed and self.bus:
+            self.bus.emit_signal(
+                None, BUS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                GLib.Variant("(sa{sv}as)", (BUS_INTERFACE,
+                                            {k: self.variant(k) for k in changed}, [])))
+
+    # --- the modem ----------------------------------------------------------
+    def ns_message(self, *_):
+        d = self.ns.recv(64)
+        if len(d) < 20:
+            return True
+        typ, svc, _inst, node, port = struct.unpack_from("<IIIII", d)
+        if svc != LOC_SERVICE:
+            return True
+        if typ == QRTR_TYPE_NEW_SERVER and self.loc is None:
+            log("LOC service at %d:%d" % (node, port))
+            self.loc = Loc((node, port), self.loc_message)
+            self.set(State="off")
+            self.sync()
+        elif typ == QRTR_TYPE_DEL_SERVER and self.loc and self.loc.server == (node, port):
+            log("LOC service gone")
+            self.loc.close()
+            self.loc = None
+            self.set(State="unavailable", SatellitesUsed=0, SatellitesTracked=0,
+                     Satellites=[])
+        return True
+
+    def loc_message(self, message):
+        if not message or not self.loc or not self.loc.running:
+            return
+        msg, t = message
+        if msg == QMI_LOC_EVENT_GNSS_SV_INFO:
+            sats = satellites(t)
+            for s in sats:
+                s[8] = (s[0], s[1]) in self.used
+            self.set(Satellites=sats, SatellitesTracked=len({(s[0], s[1]) for s in sats if s[7]}))
+            return
+        if msg != QMI_LOC_EVENT_POSITION_REPORT or 0x01 not in t:
+            return
         status = struct.unpack("<I", t[0x01])[0]
         if status != 0:        # 1 = in progress (no fix yet)
             if status != 1:
                 log("session status %d" % status)
-            return b""
-        return Fix(t).sentences()
+            return
+        fix = Fix(t)
+        if not fix.valid():
+            return
+        self.last_fix = time.monotonic()
+        self.used = {k for k in map(used_key, fix.used) if k}
+        out = fix.sentences()
+        for c in list(self.readers):
+            try:
+                c.send(out)
+            except BlockingIOError:
+                pass               # a slow reader misses this fix
+            except OSError:
+                self.drop_reader(c)
+        # Accuracies first: a Location1 reader takes them with the next Position.
+        self.set(Accuracies=fix.accuracies())
+        self.set(State="fixed", SatellitesUsed=len(self.used), Position=fix.position())
+
+    def tick(self):
+        if (self.props["State"] == "fixed" and self.loc and self.loc.running
+                and time.monotonic() - self.last_fix > FIX_STALE_S):
+            self.set(State="searching")
+        return True
 
 
 def main():
@@ -160,73 +446,8 @@ def main():
         sys.exit("gts9p-gnssd: start me through gts9p-gnssd.socket")
     listener = socket.socket(fileno=3)
     listener.setblocking(False)
-
-    ns = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
-    ns.sendto(struct.pack("<IIIII", QRTR_TYPE_NEW_LOOKUP, LOC_SERVICE, 0, 0, 0), QRTR_NS)
-
-    sel = selectors.DefaultSelector()
-    sel.register(listener, selectors.EVENT_READ, "listen")
-    sel.register(ns, selectors.EVENT_READ, "ns")
-    clients = set()
-    loc = None
-
-    def sync():
-        if loc and clients and not loc.running:
-            loc.start()
-        elif loc and not clients:
-            loc.stop()
-
-    while True:
-        for key, _ in sel.select():
-            what = key.data
-            if what == "listen":
-                c, _ = listener.accept()
-                c.setblocking(False)
-                clients.add(c)
-                sel.register(c, selectors.EVENT_READ, "client")
-                sync()
-            elif what == "client":
-                c = key.fileobj
-                try:
-                    gone = not c.recv(4096)
-                except OSError:
-                    gone = True
-                if gone:
-                    sel.unregister(c)
-                    clients.discard(c)
-                    c.close()
-                    sync()
-            elif what == "ns":
-                d = ns.recv(64)
-                if len(d) < 20:
-                    continue
-                typ, svc, inst, node, port = struct.unpack_from("<IIIII", d)
-                if svc != LOC_SERVICE:
-                    continue
-                if typ == QRTR_TYPE_NEW_SERVER and loc is None:
-                    log("LOC service at %d:%d" % (node, port))
-                    loc = Loc((node, port))
-                    sel.register(loc.sock, selectors.EVENT_READ, "loc")
-                    sync()
-                elif (typ == QRTR_TYPE_DEL_SERVER and loc
-                      and loc.server == (node, port)):
-                    log("LOC service gone")
-                    sel.unregister(loc.sock)
-                    loc.running = False    # the session went with the server
-                    loc.sock.close()
-                    loc = None
-            elif what == "loc":
-                out = loc.read()
-                for c in list(clients) if out else ():
-                    try:
-                        c.send(out)
-                    except BlockingIOError:
-                        pass               # a slow reader misses this fix
-                    except OSError:
-                        sel.unregister(c)
-                        clients.discard(c)
-                        c.close()
-                        sync()
+    Daemon(listener)
+    GLib.MainLoop().run()
 
 
 if __name__ == "__main__":

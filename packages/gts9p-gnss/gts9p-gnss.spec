@@ -23,6 +23,7 @@ BuildRequires:  libcbor-devel
 BuildRequires:  qrtr-devel
 BuildRequires:  systemd-rpm-macros
 Requires:       python3
+Requires:       python3-gobject-base
 Requires:       qrtr
 Requires:       rmtfs
 Requires:       tqftpserv
@@ -38,7 +39,8 @@ The SM-X810's GNSS receiver is run by the modem DSP.  This installs the
 modem firmware from the tablet's own modem partition, starts the modem in
 the order it needs, serves the modem's link to QTEE (gts9p-minkgw, without
 which the modem offers no location service) and turns the modem's position
-reports into NMEA for GeoClue (gts9p-gnssd).
+reports into NMEA for GeoClue and org.dmail.Location1 for Droidloom
+(gts9p-gnssd).
 
 %prep
 %setup -q -c -T -a 2 -a 3
@@ -58,6 +60,9 @@ for unit in gts9p-minkgw.service gts9p-modem-firmware.service \
 	install -Dm0644 $unit %{buildroot}%{_unitdir}/$unit
 done
 install -Dm0644 rmtfs.service.d/gts9p-gnss.conf %{buildroot}%{_unitdir}/rmtfs.service.d/gts9p-gnss.conf
+install -Dm0644 org.dmail.conf %{buildroot}%{_datadir}/dbus-1/system.d/org.dmail.conf
+install -Dm0644 org.dmail.service %{buildroot}%{_datadir}/dbus-1/system-services/org.dmail.service
+install -Dm0644 gts9p-gnss.sysusers %{buildroot}%{_sysusersdir}/gts9p-gnss.conf
 install -Dm0644 80-gts9p-gnss.preset %{buildroot}%{_presetdir}/80-gts9p-gnss.preset
 install -Dm0644 90-gts9p-gnss.conf %{buildroot}%{_sysconfdir}/geoclue/conf.d/90-gts9p-gnss.conf
 install -Dm0644 %{SOURCE1} %{buildroot}%{_docdir}/%{name}/gps.md
@@ -85,8 +90,12 @@ install -Dm0644 ../quic-teec-%{teec_commit}/LICENSE.txt %{buildroot}%{_licensedi
 %dir %{_unitdir}/rmtfs.service.d
 %{_unitdir}/rmtfs.service.d/gts9p-gnss.conf
 %{_presetdir}/80-gts9p-gnss.preset
+%{_datadir}/dbus-1/system.d/org.dmail.conf
+%{_datadir}/dbus-1/system-services/org.dmail.service
+%{_sysusersdir}/gts9p-gnss.conf
 %config(noreplace) %{_sysconfdir}/geoclue/conf.d/90-gts9p-gnss.conf
 
 %changelog
 * Tue Dec 15 2026 Galaxy Tab S9+ port - 1.0
 - GPS: modem firmware, the MINK gateway to QTEE and NMEA for GeoClue.
+- org.dmail.Location1 for Droidloom.

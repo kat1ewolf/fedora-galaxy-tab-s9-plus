@@ -1,7 +1,7 @@
 # GPS (GNSS) on the SM-X810
 
-Status: **working on Linux, packaged (`gts9p-gnss` 1.0-868), owner check
-in an application pending.** The modem's GNSS engine gives a position
+Status: **working on Linux, packaged (`gts9p-gnss` 1.0-868); the owner
+confirmed GNOME Maps shows the location accurately (2026-12-15).** The modem's GNSS engine gives a position
 through QMI LOC once the MINK gateway to QTEE runs (below), and GeoClue
 reads it as NMEA.  Cold boot tested: everything starts from the packages,
 LOC is up about 12 s after boot and the first fix comes about 25 s later.
@@ -273,10 +273,47 @@ and the file server (same requests as on One UI at the same time; only
   25 s.  GeoClue itself answers clients only once a GNOME session (its
   agent) is running, so the end-to-end GeoClue check needs a login.
 
+### Droidloom (Android apps), 2026-12-15
+
+Droidloom's device broker (`droidloom-devices`, a user service) does not
+read GeoClue: it holds `org.dmail.Location1.Start` on the system bus, the
+interface of Phonewave's modem daemon dmail, and passes the properties to
+Android's GNSS service.  `gts9p-gnssd` serves that interface too:
+
+- `Start`/`Stop` holds per bus client (dropped when the client leaves the
+  bus); one LOC session runs while any hold or NMEA reader exists.
+- `State` (`unavailable` without LOC, `off`, `searching`, `fixed`; back to
+  `searching` 5 s after the last fix), `SatellitesUsed`,
+  `SatellitesTracked`, `Position` (latitude, longitude, horizontal
+  uncertainty, altitude above the WGS 84 ellipsoid, speed, heading, UTC ms),
+  `Accuracies` (vertical, speed, heading) and `Satellites`, with
+  `PropertiesChanged`.
+- Satellites come from `QMI_LOC_EVENT_GNSS_SV_INFO` (registered with the
+  position event): TLV 0x11 is the expanded list, 29 bytes a satellite
+  (valid mask, system, ID, health, status, info mask with ephemeris and
+  almanac bits, elevation, azimuth, C/N0, GLONASS frequency), TLV 0x12 one
+  signal-type mask (u64) a satellite, which gives the band and carrier
+  frequency.  IDs are converted to Android's numbering (Galileo 301+,
+  BeiDou 201+, NavIC 401+, GLONASS 65+ in the used list, slot or frequency
+  channel otherwise); the position report's used list (TLV 0x2c) marks the
+  used ones.
+- Access: D-Bus policy for the `dmail` group (created by `gts9p-gnss`;
+  `ubuntu-gts9u-desktop-user` adds the desktop user), root and the daemon's
+  own user `gts9p-gnss`; others get "Access denied" (checked as `nobody`).
+- Tested as root on the bus: state off, then searching, then fixed with
+  3.5 m, 35 satellites tracked on GPS, GLONASS, Galileo and BeiDou, bands
+  and C/N0 filled, off again after `Stop`.
+
+The cameras for Droidloom are the same kind of bridge (braun's
+`org.braun.Camera1`, `gts9p-braun` in `gts9p-device`; see
+hardware-status.md).
+
 Still open:
-- The owner's check in an application (GNOME Maps, Weather's location).
+- An Android app's location through Droidloom (needs the owner's login with
+  the `dmail` group, i.e. after a reboot).
 - Power: the modem DSP now runs all the time; a sleep power comparison is
-  pending.  The engine is only tracking while GeoClue reads the socket.
+  pending.  The engine only tracks while GeoClue reads the socket or a
+  Location1 client holds Start.
 - tqftpserv ignores the modem's `unlink` of `mcfg.tmp` (harmless so far).
 - GeoClue reports 0 m accuracy for HDOP 1 or less (it ignores `GST`).
 - No assistance data (XTRA) yet: cold fixes take about 25 s.

@@ -26,6 +26,12 @@ Requires:       bluez
 Requires:       gts9p-charger
 # GPS through the modem DSP (docs/gps.md).
 Requires:       gts9p-gnss
+# gts9p-braun (the cameras for Droidloom): PipeWire's GStreamer source,
+# videocrop/jpegenc, and GLib/GIO from Python.
+Requires:       pipewire-gstreamer
+Requires:       gstreamer1-plugins-base
+Requires:       gstreamer1-plugins-good
+Requires:       python3-gobject
 Requires:       bluez-deprecated
 # The sensor stack (packages/libssc, hexagonrpc, iio-sensor-proxy): Fedora's
 # own iio-sensor-proxy has no SSC support.

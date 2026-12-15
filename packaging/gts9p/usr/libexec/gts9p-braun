@@ -1,0 +1,382 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""gts9p-braun: the tablet's cameras for Droidloom, as braun's org.braun.Camera1.
+
+Droidloom's Android camera service reaches the host's cameras through
+Phonewave's camera service, braun: its Cameras list and, from Connect, a
+SOCK_SEQPACKET session socket (Droidloom's android/camera/droidloom-camera
+braun.rs has the protocol).  This serves the same interface from the port's
+PipeWire cameras (libcamera, the same graph GNOME's camera apps use):
+
+- each camera streams BGRA at its largest 4:3 size up to 3200x2400 while a
+  session has it open; previews go out at 1600x1200 (the middle 1/zoom of
+  the frame) through slots in a memfd the session maps;
+- a photo is the newest full frame, cropped to the zoom and to the asked
+  size's shape, scaled and JPEG-encoded into the file Droidloom passes.
+
+It runs as the desktop user (ubuntu-gts9u-desktop-user writes the drop-in, as
+for the camera relays) so it can use that user's PipeWire; the system bus
+policy lets it own org.braun and lets members of "video" call it.  One camera
+streams at a time: opening another ends the previous session's camera.
+"""
+import array, os, socket, struct, sys, threading
+
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio, GLib, Gst
+
+BUS_NAME, BUS_PATH, BUS_INTERFACE = "org.braun", "/org/braun", "org.braun.Camera1"
+INTROSPECTION = """
+<node>
+  <interface name="org.braun.Camera1">
+    <method name="Connect"><arg name="session" type="h" direction="out"/></method>
+    <property name="Cameras" type="aa{sv}" access="read"/>
+  </interface>
+</node>
+"""
+MAX_WIDTH, MAX_HEIGHT = 3200, 2400
+PREVIEW = (1600, 1200)
+SLOTS = 3
+# Droidloom's JPEG buffers hold width x height bytes: 92 came within 2% of
+# that on a 3200x2400 frame, 85 leaves room for noisier scenes.
+JPEG_QUALITY = 85
+# The field of view of each camera against the main one (Samsung's 0.5x
+# ultra-wide); 0 is unknown.
+ZOOM = {"GTS9P Rear Main": 1.0, "GTS9P Rear Ultra-Wide": 0.5}
+
+OPEN, CLOSE, FOCUS, ZOOMREQ, SHOOT, RELEASE = 1, 2, 3, 4, 5, 6
+OPENED, FRAME, CAPTURED, SAVED, FAILED = 1, 2, 3, 4, 5
+
+
+def log(*a):
+    print("gts9p-braun:", *a, file=sys.stderr, flush=True)
+
+
+def cameras():
+    """id -> dict(node, name, facing, width, height, zoom), from PipeWire."""
+    monitor = Gst.DeviceMonitor.new()
+    monitor.add_filter("Video/Source", None)
+    monitor.start()
+    found = {}
+    try:
+        for device in monitor.get_devices():
+            props = device.get_properties()
+            node = props and props.get_string("node.name")
+            facing = props and props.get_string("api.libcamera.location")
+            if not node or not node.startswith("libcamera_input."):
+                continue
+            caps, best = device.get_caps(), None
+            for i in range(caps.get_size()):
+                s = caps.get_structure(i)
+                ok, w = s.get_int("width")
+                ok2, h = s.get_int("height")
+                if (ok and ok2 and s.get_string("format") == "BGRA" and w * 3 == h * 4
+                        and w <= MAX_WIDTH and h <= MAX_HEIGHT and (best is None or w > best[0])):
+                    best = (w, h)
+            if best is None:
+                continue
+            name = device.get_display_name()
+            found[node] = dict(node=node, name=name,
+                               facing=facing if facing in ("front", "back") else "external",
+                               width=best[0], height=best[1], zoom=ZOOM.get(name, 0.0))
+    finally:
+        monitor.stop()
+    return found
+
+
+def crop_box(width, height, zoom, shape=None):
+    """(left, top, w, h): the middle 1/zoom of the frame, then the largest
+    box of `shape`'s aspect inside it."""
+    zoom = max(zoom, 1.0)
+    w, h = width / zoom, height / zoom
+    if shape:
+        sw, sh = shape
+        if w * sh > h * sw:
+            w = h * sw / sh
+        else:
+            h = w * sh / sw
+    w, h = max(2, int(w) & ~1), max(2, int(h) & ~1)
+    return ((width - w) // 2, (height - h) // 2, w, h)
+
+
+def jpeg(buffer, width, height, zoom, size):
+    """JPEG bytes of a BGRA frame, cropped and scaled."""
+    left, top, w, h = crop_box(width, height, zoom, size)
+    out_w, out_h = size or (w, h)
+    pipeline = Gst.parse_launch(
+        "appsrc name=src format=time caps=video/x-raw,format=BGRA,width=%d,height=%d,"
+        "framerate=0/1 ! videocrop left=%d top=%d right=%d bottom=%d ! videoscale ! "
+        "videoconvert ! video/x-raw,width=%d,height=%d ! jpegenc quality=%d ! "
+        "appsink name=sink sync=false" % (
+            width, height, left, top, width - left - w, height - top - h,
+            out_w, out_h, JPEG_QUALITY))
+    src, sink = pipeline.get_by_name("src"), pipeline.get_by_name("sink")
+    pipeline.set_state(Gst.State.PLAYING)
+    try:
+        buffer.pts, buffer.duration = 0, Gst.CLOCK_TIME_NONE
+        src.emit("push-buffer", buffer)
+        src.emit("end-of-stream")
+        sample = sink.emit("try-pull-sample", 10 * Gst.SECOND)
+        if sample is None:
+            raise RuntimeError("JPEG encoding failed")
+        data = sample.get_buffer().extract_dup(0, sample.get_buffer().get_size())
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+    return data
+
+
+class Session:
+    def __init__(self, server, sock):
+        self.server = server
+        self.sock = sock
+        self.lock = threading.Lock()
+        self.camera = None
+        self.pipeline = None
+        self.memory = None
+        self.held = set()
+        self.sequence = 0
+        self.zoom = 1.0
+        self.watch = GLib.io_add_watch(sock.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                                       self.readable)
+
+    def send(self, payload, fds=()):
+        try:
+            with self.lock:
+                if fds:
+                    self.sock.sendmsg([payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                                   array.array("i", fds))])
+                else:
+                    self.sock.send(payload)
+            return True
+        except OSError:
+            return False
+
+    def failed(self, shot, reason):
+        self.send(struct.pack("<BI", FAILED, shot) + reason.encode())
+
+    def readable(self, *_):
+        try:
+            data, ancdata, _flags, _addr = self.sock.recvmsg(4096, socket.CMSG_SPACE(4 * 4))
+        except OSError:
+            data = b""
+        fds = []
+        for level, kind, payload in ancdata:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds += array.array("i", payload[:len(payload) - len(payload) % 4]).tolist()
+        if not data:
+            for fd in fds:
+                os.close(fd)
+            self.end()
+            return False
+        try:
+            self.request(data, fds)
+        except Exception as error:      # a bad request must not kill the daemon
+            log("request failed:", error)
+            for fd in fds:
+                os.close(fd)
+        return True
+
+    def request(self, data, fds):
+        kind, rest = data[0], data[1:]
+        if kind == OPEN:
+            for fd in fds:
+                os.close(fd)
+            self.open(rest.decode(errors="replace"))
+        elif kind == CLOSE:
+            self.close()
+        elif kind == ZOOMREQ and len(rest) >= 4:
+            self.zoom = max(1.0, struct.unpack_from("<f", rest)[0])
+            self.apply_zoom()
+        elif kind == RELEASE and len(rest) >= 4:
+            with self.lock:
+                self.held.discard(struct.unpack_from("<I", rest)[0])
+        elif kind == SHOOT and len(rest) >= 4:
+            shot = struct.unpack_from("<I", rest)[0]
+            size = struct.unpack_from("<II", rest, 4) if len(rest) >= 12 else None
+            if not fds:
+                self.failed(shot, "no file for the photo")
+                return
+            for fd in fds[1:]:
+                os.close(fd)
+            self.shoot(shot, size, fds[0])
+        else:                            # FOCUS: the cameras focus by themselves
+            for fd in fds:
+                os.close(fd)
+
+    def open(self, camera_id):
+        self.close()
+        camera = self.server.cameras.get(camera_id)
+        if camera is None:
+            self.failed(0, "no camera %s" % camera_id)
+            return
+        self.server.take(self)
+        self.camera = camera
+        w, h = camera["width"], camera["height"]
+        pw, ph = PREVIEW
+        self.pipeline = Gst.parse_launch(
+            "pipewiresrc target-object=%s do-timestamp=true ! "
+            "video/x-raw,format=BGRA,width=%d,height=%d ! tee name=t "
+            "t. ! queue leaky=downstream max-size-buffers=1 ! "
+            "fakesink name=full sync=false enable-last-sample=true "
+            "t. ! queue leaky=downstream max-size-buffers=1 ! videocrop name=crop ! "
+            "videoscale method=nearest-neighbour ! "
+            "video/x-raw,format=BGRA,width=%d,height=%d ! "
+            "appsink name=preview emit-signals=true max-buffers=1 drop=true sync=false" % (
+                camera["node"], w, h, pw, ph))
+        self.pipeline.get_by_name("preview").connect("new-sample", self.preview)
+        bus = self.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self.pipeline_error)
+        self.zoom = 1.0
+        self.apply_zoom()
+        slot_bytes = pw * ph * 4
+        self.memory = os.memfd_create("braun-previews", os.MFD_CLOEXEC)
+        os.ftruncate(self.memory, SLOTS * slot_bytes)
+        self.held = set()
+        if self.pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+            self.close()
+            self.failed(0, "cannot start camera %s" % camera_id)
+            return
+        log("open", camera["name"])
+        self.send(struct.pack("<BIIBII", OPENED, w, h, 0, SLOTS, slot_bytes), [self.memory])
+
+    def apply_zoom(self):
+        if not self.pipeline:
+            return
+        w, h = self.camera["width"], self.camera["height"]
+        left, top, cw, ch = crop_box(w, h, self.zoom)
+        crop = self.pipeline.get_by_name("crop")
+        crop.set_property("left", left)
+        crop.set_property("right", w - left - cw)
+        crop.set_property("top", top)
+        crop.set_property("bottom", h - top - ch)
+
+    def preview(self, sink):
+        sample = sink.emit("pull-sample")
+        if sample is None or self.memory is None:
+            return Gst.FlowReturn.OK
+        pw, ph = PREVIEW
+        slot_bytes = pw * ph * 4
+        buffer = sample.get_buffer()
+        ok, info = buffer.map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        try:
+            with self.lock:
+                free = [s for s in range(SLOTS) if s not in self.held]
+                if not free or self.memory is None:
+                    return Gst.FlowReturn.OK
+                slot = free[0]
+                self.held.add(slot)
+                os.pwrite(self.memory, info.data[:slot_bytes], slot * slot_bytes)
+        finally:
+            buffer.unmap(info)
+        self.sequence += 1
+        self.send(struct.pack("<BIIIQ", FRAME, slot, pw, ph, self.sequence))
+        return Gst.FlowReturn.OK
+
+    def pipeline_error(self, bus, message):
+        error, _debug = message.parse_error()
+        log("camera error:", error.message)
+        self.close()
+        self.failed(0, error.message)
+
+    def shoot(self, shot, size, fd):
+        if not self.pipeline:
+            os.close(fd)
+            self.failed(shot, "no camera open")
+            return
+        sample = self.pipeline.get_by_name("full").get_property("last-sample")
+        if sample is None:
+            os.close(fd)
+            self.failed(shot, "no frame yet")
+            return
+        self.send(struct.pack("<BI", CAPTURED, shot))
+        camera, zoom = self.camera, self.zoom
+        buffer = sample.get_buffer().copy_deep()
+
+        def develop():
+            try:
+                data = jpeg(buffer, camera["width"], camera["height"], zoom, size)
+                os.ftruncate(fd, 0)
+                view, offset = memoryview(data), 0
+                while offset < len(data):
+                    offset += os.pwrite(fd, view[offset:], offset)
+                GLib.idle_add(lambda: self.send(struct.pack("<BI", SAVED, shot)) and False)
+            except Exception as error:
+                GLib.idle_add(lambda: self.failed(shot, str(error)) or False)
+            finally:
+                os.close(fd)
+        threading.Thread(target=develop, daemon=True).start()
+
+    def close(self):
+        if self.pipeline:
+            self.pipeline.get_bus().remove_signal_watch()
+            self.pipeline.set_state(Gst.State.NULL)
+            self.pipeline = None
+            log("closed", self.camera["name"])
+        with self.lock:
+            if self.memory is not None:
+                os.close(self.memory)
+                self.memory = None
+        self.camera = None
+        self.server.release(self)
+
+    def end(self):
+        self.close()
+        self.server.sessions.discard(self)
+        self.sock.close()
+
+
+class Server:
+    def __init__(self):
+        self.cameras = cameras()
+        self.sessions = set()
+        self.streaming = None
+        log("cameras:", ", ".join(c["name"] for c in self.cameras.values()) or "none")
+        info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
+        Gio.bus_own_name(Gio.BusType.SYSTEM, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+                         lambda bus, name: bus.register_object(
+                             BUS_PATH, info, self.method_call, self.get_property, None),
+                         None, lambda *a: log("cannot own %s on the system bus" % BUS_NAME))
+
+    def take(self, session):
+        if self.streaming not in (None, session):
+            other = self.streaming
+            other.close()
+            other.failed(0, "another session took the camera")
+        self.streaming = session
+
+    def release(self, session):
+        if self.streaming is session:
+            self.streaming = None
+
+    def get_property(self, bus, sender, path, iface, name):
+        if not self.cameras:
+            self.cameras = cameras()
+        return GLib.Variant("aa{sv}", [
+            {"id": GLib.Variant("s", cid), "name": GLib.Variant("s", c["name"]),
+             "facing": GLib.Variant("s", c["facing"]),
+             "width": GLib.Variant("u", c["width"]), "height": GLib.Variant("u", c["height"]),
+             "zoom": GLib.Variant("d", c["zoom"]), "lens": GLib.Variant("b", False)}
+            for cid, c in sorted(self.cameras.items())])
+
+    def method_call(self, bus, sender, path, iface, method, params, invocation):
+        if method != "Connect":
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+            return
+        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.sessions.add(Session(self, ours))
+        fds = Gio.UnixFDList.new_from_array([os.dup(theirs.fileno())])
+        theirs.close()
+        invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (0,)), fds)
+
+
+def main():
+    Gst.init(None)
+    Server()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

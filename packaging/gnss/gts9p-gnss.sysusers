@@ -1,0 +1,5 @@
+# gts9p-gnssd (positions from the modem's GNSS engine)
+u gts9p-gnss - "GNSS daemon" - -
+# May read positions on the system bus (org.dmail.Location1): the desktop
+# user, for Droidloom (ubuntu-gts9u-desktop-user adds it).
+g dmail -

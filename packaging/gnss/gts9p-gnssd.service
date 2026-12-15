@@ -1,13 +1,15 @@
 [Unit]
-Description=NMEA from the modem's GNSS engine
+Description=Positions from the modem's GNSS engine (NMEA and org.dmail.Location1)
 Documentation=file:///usr/share/doc/gts9p-gnss/gps.md
 Requires=gts9p-gnssd.socket
 
 [Service]
 ExecStart=/usr/libexec/gts9p-gnssd
-DynamicUser=yes
+User=gts9p-gnss
+Group=gts9p-gnss
 RestrictAddressFamilies=AF_UNIX AF_QIPCRTR
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes
+PrivateTmp=yes

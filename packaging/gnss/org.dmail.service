@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.dmail
+Exec=/bin/false
+User=gts9p-gnss
+SystemdService=gts9p-gnssd.service

@@ -27,8 +27,6 @@
 set -eu
 
 relay_unit=ubuntu-gts9u-camera-relays.service
-dropin_dir=/run/systemd/system/$relay_unit.d
-dropin=$dropin_dir/50-desktop-user.conf
 
 min_uid=$(awk '/^UID_MIN/ { print $2 }' /etc/login.defs 2>/dev/null | head -1)
 max_uid=$(awk '/^UID_MAX/ { print $2 }' /etc/login.defs 2>/dev/null | head -1)
@@ -48,7 +46,8 @@ fi
 # The groups the hardware needs.  This is the set the build used to pass to
 # useradd, minus the ones the wizard already grants.  A group that does not
 # exist on this system is skipped rather than treated as an error.
-device_groups='video render input audio dialout cdrom netdev plugdev'
+# dmail: positions from the modem's GNSS engine for Droidloom (gts9p-gnss).
+device_groups='video render input audio dialout cdrom netdev plugdev dmail'
 
 for entry in $humans; do
 	name=${entry#*:}
@@ -96,8 +95,11 @@ if [ -e "$flash_brightness" ]; then
 		echo "ubuntu-gts9u: flash LED handed to $name"
 fi
 
-mkdir -p "$dropin_dir"
-cat > "$dropin" <<EOF
+# The camera relays and gts9p-braun (the cameras for Droidloom) both run as
+# the owner, with the owner's PipeWire.
+for unit in "$relay_unit" gts9p-braun.service; do
+mkdir -p "/run/systemd/system/$unit.d"
+cat > "/run/systemd/system/$unit.d/50-desktop-user.conf" <<EOF
 # Written at boot by ubuntu-gts9u-desktop-user.  Do not edit: it is recreated
 # from the account list on every boot.
 [Unit]
@@ -110,7 +112,8 @@ Group=$name
 Environment=XDG_RUNTIME_DIR=/run/user/$uid
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
 EOF
-echo "ubuntu-gts9u: camera relays bound to $name (uid $uid)"
+done
+echo "ubuntu-gts9u: camera relays and gts9p-braun bound to $name (uid $uid)"
 
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload || true
@@ -145,4 +148,5 @@ if [ -d /run/systemd/system ]; then
 	# owner's PipeWire is not up yet the relays fail and retry every two
 	# seconds, which is what Restart=always is there for.
 	systemctl start --no-block "$relay_unit" || true
+	systemctl start --no-block gts9p-braun.service || true
 fi
