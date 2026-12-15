@@ -25,6 +25,8 @@ model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo 'Linux tablet')
 serial=$(sha256sum < /etc/machine-id | cut -c1-16)
 cat > "$conf" <<CONF
 loop_on_disconnect 1
+# Dot files (settings, caches) stay out of the computer's view.
+show_hidden_files 0
 umask 022
 storage "$HOME" "Tablet" "rw,locked"
 manufacturer "Samsung"
