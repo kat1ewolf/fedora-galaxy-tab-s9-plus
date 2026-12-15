@@ -1,9 +1,10 @@
 # GPS (GNSS) on the SM-X810
 
-Status: **fixes on Linux, live test (2026-12-15), not packaged yet.** The
-modem's GNSS engine gives a position through QMI LOC once the MINK gateway
-to QTEE runs (below), and GeoClue reads it as NMEA.  Still to do: the
-packages, a cold-boot test and the owner's check in an application.
+Status: **working on Linux, packaged (`gts9p-gnss` 1.0-868), owner check
+in an application pending.** The modem's GNSS engine gives a position
+through QMI LOC once the MINK gateway to QTEE runs (below), and GeoClue
+reads it as NMEA.  Cold boot tested: everything starts from the packages,
+LOC is up about 12 s after boot and the first fix comes about 25 s later.
 
 ## How it fits together
 
@@ -247,6 +248,35 @@ and the file server (same requests as on One UI at the same time; only
   (`gts9p_gnss_runtime_t`, in `packaging/selinux`).  GeoClue derives
   accuracy only from HDOP (no `GST`) and maps HDOP 1 or less to 0 m, so
   applications see "0 m" for good fixes.
-- Diagnostics left on the tablet: the `diag-router` and logger drop-in on
-  rmtfs, a priority-400 local build of the `gts9p` SELinux module, and the
-  hand-installed gateway, daemon and units.  To be replaced by packages.
+
+### Packaged (2026-12-15, 1.0-868)
+
+- `gts9p-gnss`: `gts9p-minkgw` (built from minkipc a99e537 and quic-teec
+  736419e, compiled straight in with `packaging/gnss/minkgw/Makefile`; the
+  idlc output is committed in `generated/`), `gts9p-gnssd` with its socket,
+  `gts9p-modem-firmware.service`, the rmtfs drop-in (pd-mapper, tqftpserv,
+  firmware and gateway before the modem starts), its own preset and the
+  GeoClue drop-in.  `gts9p-device` requires it.
+- `gts9p-firmware-provision --modem` (in `gts9p-device`) installs the 34
+  modem files from the tablet's `modem` partition (vfat, read-only) and
+  records them in `/var/lib/gts9p-firmware/modem.json`; nothing Samsung's or
+  Qualcomm's is in a package.  Same files as the hand copy, byte for byte.
+- `gts9p-selinux`: `gts9p_gnss_runtime_t` for the socket, GeoClue may
+  connect to it.
+- Removed from the test tablet: the DIAG drop-in, the hand-installed
+  gateway, daemon and units, the unused `ipa_fws` copies and the local
+  SELinux module.  The `diag-router` and logger binaries stay in
+  `/usr/local/bin` for diagnostics only.
+- Cold boot after installing: `gts9p-modem-firmware` (0 files changed),
+  `gts9p-minkgw` serving at 4.9 s, `open(124) in QTEE: 0` at 11.8 s, LOC
+  (16) on the modem; NMEA read as the `geoclue` user: first fix after about
+  25 s.  GeoClue itself answers clients only once a GNOME session (its
+  agent) is running, so the end-to-end GeoClue check needs a login.
+
+Still open:
+- The owner's check in an application (GNOME Maps, Weather's location).
+- Power: the modem DSP now runs all the time; a sleep power comparison is
+  pending.  The engine is only tracking while GeoClue reads the socket.
+- tqftpserv ignores the modem's `unlink` of `mcfg.tmp` (harmless so far).
+- GeoClue reports 0 m accuracy for HDOP 1 or less (it ignores `GST`).
+- No assistance data (XTRA) yet: cold fixes take about 25 s.

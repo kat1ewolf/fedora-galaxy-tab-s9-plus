@@ -3448,3 +3448,20 @@ now goes through the same invert/swap as the position, at 57 units per
 radian.  Fedora capture after: right +49, left -60, top -60, bottom +55.
 Galaxy Companion's S Pen test printed GTK's normalised tilt (-1..1) as
 degrees; now x90.
+
+## 2026-12-15: GPS works (kernel 865, gts9p-gnss 1.0-868)
+
+Root cause of the missing location service: the modem's location task
+(`loc_task.c`) first connects to QRTR service 5013, One UI's `ssgtzd`, a
+MINK gateway into QTEE, and logs "check if ssgtzd is running" until it
+can.  Found with linux-msm's `diag-router` and the modem's own QShrink
+database.  Fix: `QCOMTEE=y` (QTEE 5.2.0, `/dev/tee0`) and `gts9p-minkgw`, a
+gateway built from Qualcomm's open-source minkipc and quic-teec.  LOC then
+registers; clients must register as Qualcomm's HAL does (clientStrId
+"MHAL", type 1; read from One UI's libloc_api_v02).  25 fixes in 60 s,
+3.5 m, 13-39 satellites.  `gts9p-gnssd` turns position reports into NMEA
+for GeoClue (`nmea-socket`, SELinux type added).  Packaged as gts9p-gnss
+with modem firmware provisioned read-only from the modem partition;
+cold-boot tested (LOC at 12 s, first fix about 25 s later).  Pending: the
+owner's check in an application and a sleep power comparison.  Details:
+docs/gps.md.
