@@ -35,5 +35,6 @@ enable ubuntu-gts9u-fingerprint-secure.service
 enable ubuntu-gts9u-fingerprint-ui.service
 enable ubuntu-gts9u-camera-relays.service
 enable gts9p-braun.service
+enable gts9p-hapticd.service
 enable gts9p-selinux-enforce.service
 enable gts9p-speaker-protection.service

@@ -1,0 +1,19 @@
+[Unit]
+Description=The vibration motor for Droidloom (hapticd's org.hapticd.Haptics1)
+# Runs as the desktop user, for Galaxy Companion's haptics on that user's
+# session bus: ubuntu-gts9u-desktop-user writes the drop-in that says who
+# that is, and starts this once it exists.
+Requires=ubuntu-gts9u-desktop-user.service
+After=ubuntu-gts9u-desktop-user.service
+ConditionPathExists=/run/systemd/system/gts9p-hapticd.service.d/50-desktop-user.conf
+
+[Service]
+ExecStart=/usr/libexec/gts9p-hapticd
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=graphical.target

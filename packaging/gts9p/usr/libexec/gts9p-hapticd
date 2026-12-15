@@ -1,0 +1,173 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""gts9p-hapticd: the vibration motor for Droidloom, as hapticd's org.hapticd.Haptics1.
+
+Droidloom's device broker plays Android's vibration patterns through
+Phonewave's haptics service, hapticd, on the system bus: ListDevices,
+DefaultDevice, PlayPattern(device, [(ms, intensity 0-1)]) -> effect ID and
+Cancel(effect); a client's effects stop when it leaves the bus.  On this
+tablet the motor belongs to Galaxy Companion's hardware service, which
+offers one pulse at a time on the session bus
+(io.github.agcarbajo.GalaxyCompanion.Hardware, Haptics1.Vibrate, 1-1000 ms).  This
+plays a pattern as timed pulses through it; a 1 ms pulse cuts a running
+pulse short, which is how Cancel stops one.
+
+The motor is on/off (gpio-vibrator): intensity only decides on or off, so
+the device reports no intensity control.  Runs as the desktop user, for its
+session bus (ubuntu-gts9u-desktop-user writes the drop-in); the system bus
+policy lets it own org.hapticd and lets members of "input" call it.
+"""
+import itertools, sys
+
+from gi.repository import Gio, GLib
+
+BUS_NAME, BUS_PATH, BUS_INTERFACE = "org.hapticd", "/org/hapticd/Haptics", "org.hapticd.Haptics1"
+INTROSPECTION = """
+<node>
+  <interface name="org.hapticd.Haptics1">
+    <method name="ListDevices"><arg type="a(sssb)" direction="out"/></method>
+    <method name="PlayPattern">
+      <arg name="device" type="s" direction="in"/>
+      <arg name="pattern" type="a(ud)" direction="in"/>
+      <arg name="effect" type="t" direction="out"/>
+    </method>
+    <method name="Cancel"><arg name="effect" type="t" direction="in"/></method>
+    <property name="DefaultDevice" type="s" access="read"/>
+  </interface>
+</node>
+"""
+DEVICE = ("gpio-vibrator", "Vibration motor", "Galaxy Companion", False)
+COMPANION = "io.github.agcarbajo.GalaxyCompanion.Hardware"
+COMPANION_PATH = "/io/github/agcarbajo/GalaxyCompanion/Hardware"
+COMPANION_HAPTICS = "io.github.agcarbajo.GalaxyCompanion.Haptics1"
+MAX_PULSE_MS = 1000
+# Longest pattern played, as a safety net (Droidloom bounds its own).
+MAX_PATTERN_MS = 60_000
+
+
+def log(*a):
+    print("gts9p-hapticd:", *a, file=sys.stderr, flush=True)
+
+
+class Hapticd:
+    def __init__(self):
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.ids = itertools.count(1)
+        self.playing = None          # (effect, owner, timer)
+        self.watches = {}            # owner -> name watch
+        info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
+        Gio.bus_own_name(Gio.BusType.SYSTEM, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+                         lambda bus, name: self.acquired(bus, info), None,
+                         lambda *a: log("cannot own %s on the system bus" % BUS_NAME))
+
+    def acquired(self, bus, info):
+        self.bus = bus
+        bus.register_object(BUS_PATH, info, self.method_call, self.get_property, None)
+
+    def companion_available(self):
+        try:
+            value = self.session.call_sync(
+                COMPANION, COMPANION_PATH, "org.freedesktop.DBus.Properties", "Get",
+                GLib.Variant("(ss)", (COMPANION_HAPTICS, "Available")),
+                GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 2000, None)
+            return bool(value.unpack()[0])
+        except GLib.Error as error:
+            log("Galaxy Companion's haptics are not there:", error.message)
+            return False
+
+    def pulse(self, ms, magnitude=65535):
+        self.session.call(COMPANION, COMPANION_PATH, COMPANION_HAPTICS, "Vibrate",
+                          GLib.Variant("(uu)", (ms, magnitude)), None,
+                          Gio.DBusCallFlags.NONE, 2000, None, None, None)
+
+    def get_property(self, bus, sender, path, iface, name):
+        return GLib.Variant("s", DEVICE[0])
+
+    def method_call(self, bus, sender, path, iface, method, params, invocation):
+        if method == "ListDevices":
+            devices = [DEVICE] if self.companion_available() else []
+            invocation.return_value(GLib.Variant("(a(sssb))", (devices,)))
+        elif method == "PlayPattern":
+            _device, pattern = params.unpack()
+            invocation.return_value(GLib.Variant("(t)", (self.play(sender, pattern),)))
+        elif method == "Cancel":
+            effect, = params.unpack()
+            if self.playing and self.playing[0] == effect:
+                self.stop()
+            invocation.return_value(None)
+
+    def play(self, owner, pattern):
+        self.stop()
+        effect = next(self.ids)
+        # Merge the steps into motor-on spans: [(start ms, length ms)].
+        spans, at = [], 0
+        for ms, intensity in pattern:
+            if at + ms > MAX_PATTERN_MS:
+                ms = max(0, MAX_PATTERN_MS - at)
+            if intensity > 0 and ms > 0:
+                if spans and spans[-1][0] + spans[-1][1] == at:
+                    spans[-1][1] += ms
+                else:
+                    spans.append([at, ms])
+            at += ms
+        # Pulses of at most 1 s, each started when the one before ends.
+        pulses = []
+        for start, length in spans:
+            while length > 0:
+                piece = min(length, MAX_PULSE_MS)
+                pulses.append((start, piece))
+                start, length = start + piece, length - piece
+        if owner not in self.watches:
+            self.watches[owner] = Gio.bus_watch_name_on_connection(
+                self.bus, owner, Gio.BusNameWatcherFlags.NONE, None,
+                lambda bus, name: self.owner_gone(name))
+        self.playing = [effect, owner, None]
+        self.schedule(effect, pulses, 0, 0)
+        return effect
+
+    def schedule(self, effect, pulses, index, now):
+        if not self.playing or self.playing[0] != effect:
+            return False
+        if index >= len(pulses):
+            # The effect lasts until its last pulse ends, so Cancel can cut it.
+            end = pulses[-1][0] + pulses[-1][1] if pulses else 0
+
+            def done():
+                if self.playing and self.playing[0] == effect:
+                    self.playing = None
+                return False
+            self.playing[2] = GLib.timeout_add(max(0, end - now), done)
+            return False
+        start, length = pulses[index]
+
+        def fire():
+            if self.playing and self.playing[0] == effect:
+                self.playing[2] = None
+                self.pulse(length)
+                self.schedule(effect, pulses, index + 1, start)
+            return False
+        self.playing[2] = GLib.timeout_add(max(0, start - now), fire)
+        return False
+
+    def stop(self):
+        if self.playing:
+            if self.playing[2]:
+                GLib.source_remove(self.playing[2])     # not fired yet
+            self.playing = None
+            self.pulse(1)             # cuts a pulse in progress short
+
+    def owner_gone(self, owner):
+        watch = self.watches.pop(owner, None)
+        if watch is not None:
+            Gio.bus_unwatch_name(watch)
+        if self.playing and self.playing[1] == owner:
+            self.stop()
+
+
+def main():
+    Hapticd()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

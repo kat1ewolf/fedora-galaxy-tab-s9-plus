@@ -157,8 +157,10 @@ class Session:
     def readable(self, *_):
         try:
             data, ancdata, _flags, _addr = self.sock.recvmsg(4096, socket.CMSG_SPACE(4 * 4))
-        except OSError:
-            data = b""
+        except BlockingIOError:
+            return True
+        except OSError:          # the client went away (ECONNRESET): end the session
+            data, ancdata = b"", []
         fds = []
         for level, kind, payload in ancdata:
             if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:

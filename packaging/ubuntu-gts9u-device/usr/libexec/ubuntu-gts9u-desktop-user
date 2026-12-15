@@ -95,9 +95,10 @@ if [ -e "$flash_brightness" ]; then
 		echo "ubuntu-gts9u: flash LED handed to $name"
 fi
 
-# The camera relays and gts9p-braun (the cameras for Droidloom) both run as
-# the owner, with the owner's PipeWire.
-for unit in "$relay_unit" gts9p-braun.service; do
+# The camera relays, gts9p-braun (the cameras for Droidloom) and
+# gts9p-hapticd (its vibration) run as the owner, with the owner's PipeWire
+# and session bus.
+for unit in "$relay_unit" gts9p-braun.service gts9p-hapticd.service; do
 mkdir -p "/run/systemd/system/$unit.d"
 cat > "/run/systemd/system/$unit.d/50-desktop-user.conf" <<EOF
 # Written at boot by ubuntu-gts9u-desktop-user.  Do not edit: it is recreated
@@ -113,7 +114,7 @@ Environment=XDG_RUNTIME_DIR=/run/user/$uid
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
 EOF
 done
-echo "ubuntu-gts9u: camera relays and gts9p-braun bound to $name (uid $uid)"
+echo "ubuntu-gts9u: camera relays, gts9p-braun and gts9p-hapticd bound to $name (uid $uid)"
 
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload || true
@@ -148,5 +149,5 @@ if [ -d /run/systemd/system ]; then
 	# owner's PipeWire is not up yet the relays fail and retry every two
 	# seconds, which is what Restart=always is there for.
 	systemctl start --no-block "$relay_unit" || true
-	systemctl start --no-block gts9p-braun.service || true
+	systemctl start --no-block gts9p-braun.service gts9p-hapticd.service || true
 fi
