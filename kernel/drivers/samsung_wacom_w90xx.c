@@ -97,9 +97,16 @@
 #define WACOM_REPORT_X		1
 #define WACOM_REPORT_Y		3
 #define WACOM_REPORT_PRESSURE	5
-#define WACOM_REPORT_TILT_X	7
+/*
+ * Distance, tilt Y, tilt X: checked against Samsung's own driver in One UI
+ * (2026-12-15, getevent while the pen leant each way): its ABS_DISTANCE
+ * (hovering 0-100, about 45 upright) is byte 7 and its tilts (signed, +/-63,
+ * 0 upright) are bytes 9 (X) and 8 (Y).  Read as tilt X before, byte 7 made
+ * top/bottom tilt an offset value that stopped at 0.
+ */
+#define WACOM_REPORT_DISTANCE	7
 #define WACOM_REPORT_TILT_Y	8
-#define WACOM_REPORT_DISTANCE	9
+#define WACOM_REPORT_TILT_X	9
 
 /*
  * Bit 15 of the pressure word is set in every frame, with or without contact,
