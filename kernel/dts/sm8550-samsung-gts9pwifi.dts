@@ -2119,7 +2119,8 @@
  */
 &ipa {
 	qcom,gsi-loader = "self";
-	memory-region = <&ipa_fw_mem>;
+	/* One UI loads ipa_fws (PAS 15) here; TrustZone rejects ipa_fw_mem */
+	memory-region = <&ipa_gsi_mem>;
 	firmware-name = "qcom/sm8550/ipa_fws.mdt";
 	status = "okay";
 };
