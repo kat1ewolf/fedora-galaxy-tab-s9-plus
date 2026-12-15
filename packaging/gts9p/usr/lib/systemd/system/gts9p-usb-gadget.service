@@ -1,0 +1,13 @@
+[Unit]
+Description=USB device side: adb and MTP gadget, USB data switch
+Documentation=file:///usr/libexec/gts9p-usb-gadget
+After=sys-kernel-config.mount systemd-logind.service
+Wants=sys-kernel-config.mount
+
+[Service]
+ExecStart=/usr/libexec/gts9p-usb-gadget daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

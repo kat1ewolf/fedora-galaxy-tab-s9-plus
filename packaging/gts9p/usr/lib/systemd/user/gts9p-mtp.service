@@ -1,0 +1,15 @@
+[Unit]
+Description=MTP file access over USB (uMTP-Responder)
+Documentation=file:///usr/libexec/gts9p-mtp
+ConditionPathExists=/usr/bin/umtprd
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/gts9p-mtp
+Restart=always
+RestartSec=3
+RestartForceExitStatus=75
+
+[Install]
+WantedBy=graphical-session.target

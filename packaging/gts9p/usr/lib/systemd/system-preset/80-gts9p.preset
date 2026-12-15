@@ -18,6 +18,7 @@ enable ubuntu-gts9u-console-hold.service
 enable ubuntu-gts9u-rtc-anchor.timer
 enable gts9p-sleep-power.timer
 enable gts9p-boot-logo.service
+enable gts9p-usb-gadget.service
 enable galaxy-companion-boot-capture.service
 enable galaxy-companion-charge-limit.service
 enable galaxy-companion-spen-pairing.service

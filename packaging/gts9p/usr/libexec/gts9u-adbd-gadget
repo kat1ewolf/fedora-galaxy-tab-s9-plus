@@ -1,77 +1,39 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 #
-# USB gadget for gts9u-adbd@<user>.service: an adb FunctionFS function in
-# its own configfs gadget, mounted for the user adbd runs as.  Runs as root
-# around the daemon:
+# USB side of gts9u-adbd@<user>.service.  adb is one function of the tablet's
+# composite USB gadget, with MTP (gts9p-usb-gadget, which owns the gadget);
+# this tells it adbd's state.  Runs as root around the daemon:
 #
-#   setup <user>      gadget and /dev/usb-ffs/adb (before adbd starts)
-#   activate <user>   bind the controller once adbd has written its USB
-#                     descriptors (ep1 appears)
-#   reset <user>      unbind and remove everything again
+#   setup <user>      the adb function and /dev/usb-ffs/adb (before adbd starts)
+#   activate <user>   bind once adbd has written its USB descriptors
+#   reset <user>      remove the adb function again
 #
-# Does nothing when the settings file leaves USB off (GTS9U_ADB_USB).
+# Does nothing when the settings file leaves USB off (GTS9U_ADB_USB), and
+# the gadget has no adb while USB data is off (Galaxy Companion > System):
+# adbd then serves wireless debugging only, if that is on.
 set -eu
 action=${1:-}
 user=${2:-}
-G=/sys/kernel/config/usb_gadget/gts9u-adb
 FFS=/dev/usb-ffs/adb
 
 note() { echo "gts9u-adbd-gadget: $*" >&2; }
 
-udc() { ls /sys/class/udc 2>/dev/null | head -n 1; }
-
-setup() {
-	[ "${GTS9U_ADB_USB:-0}" = 1 ] || return 0
-	[ -n "$(udc)" ] || { note 'no USB device controller'; return 0; }
-	[ -n "$user" ] && id -u "$user" >/dev/null 2>&1 || { note "unknown user '$user'"; return 1; }
-	for other in /sys/kernel/config/usb_gadget/*/UDC; do
-		[ -e "$other" ] || continue
-		[ "$other" = "$G/UDC" ] && continue
-		if [ -n "$(cat "$other" 2>/dev/null)" ]; then
-			note "the controller is in use by $(dirname "$other"); USB debugging needs it"
-			return 1
-		fi
-	done
-	reset
-	mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
-	mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ffs.adb"
-	echo 0x18d1 > "$G/idVendor"    # Google: matched by the Android udev rules
-	echo 0x4ee7 > "$G/idProduct"   # adb
-	model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo 'Linux tablet')
-	echo 'Samsung' > "$G/strings/0x409/manufacturer"
-	echo "$model" > "$G/strings/0x409/product"
-	# Stable for this installation without naming the hardware's own serial.
-	sha256sum < /etc/machine-id | cut -c1-16 > "$G/strings/0x409/serialnumber"
-	echo adb > "$G/configs/c.1/strings/0x409/configuration"
-	echo 500 > "$G/configs/c.1/MaxPower"
-	ln -s "$G/functions/ffs.adb" "$G/configs/c.1/"
-	mkdir -p "$FFS"
-	mount -t functionfs -o "uid=$(id -u "$user"),gid=$(id -g "$user")" adb "$FFS"
-}
-
-activate() {
-	[ "${GTS9U_ADB_USB:-0}" = 1 ] && [ -d "$G" ] || return 0
-	i=0
-	while [ ! -e "$FFS/ep1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-	[ -e "$FFS/ep1" ] || { note 'adbd did not set up its USB endpoints'; return 1; }
-	udc > "$G/UDC"
-}
-
-reset() {
-	if [ -d "$G" ]; then
-		[ -z "$(cat "$G/UDC" 2>/dev/null)" ] || echo '' > "$G/UDC" 2>/dev/null || true
-		rm -f "$G/configs/c.1/ffs.adb"
-		rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" \
-			"$G/functions/ffs.adb" "$G/strings/0x409" "$G" 2>/dev/null || true
-	fi
-	if mountpoint -q "$FFS"; then umount "$FFS" || true; fi
-	rmdir "$FFS" /dev/usb-ffs 2>/dev/null || true
-}
-
 case "$action" in
-	setup) setup ;;
-	activate) activate ;;
-	reset) reset ;;
+	setup)
+		[ "${GTS9U_ADB_USB:-0}" = 1 ] || exit 0
+		[ -n "$user" ] && id -u "$user" >/dev/null 2>&1 || { note "unknown user '$user'"; exit 1; }
+		/usr/libexec/gts9p-usb-gadget adb-on "$user"
+		;;
+	activate)
+		[ "${GTS9U_ADB_USB:-0}" = 1 ] && [ -e "$FFS/ep0" ] || exit 0
+		i=0
+		while [ ! -e "$FFS/ep1" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+		[ -e "$FFS/ep1" ] || { note 'adbd did not set up its USB endpoints'; exit 1; }
+		/usr/libexec/gts9p-usb-gadget apply
+		;;
+	reset)
+		/usr/libexec/gts9p-usb-gadget adb-off
+		;;
 	*) echo "usage: $0 setup|activate|reset <user>" >&2; exit 2 ;;
 esac

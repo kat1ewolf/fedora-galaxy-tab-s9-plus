@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# MTP file access in the owner's session: uMTP-Responder on the MTP function
+# gts9p-usb-gadget makes for the active session, as this user (files written
+# from the computer are the user's).  The home directory is the one storage,
+# locked: a connected computer sees the tablet but no files until the owner
+# allows it (Galaxy Companion's USB prompt runs "umtprd -cmd:unlock"), and
+# it locks again when the cable is unplugged.
+set -eu
+FFS=/dev/usb-ffs/mtp
+
+# The function appears once this session is the active one (and USB data is
+# on); until then there is nothing to serve.
+i=0
+while [ ! -O "$FFS/ep0" ]; do
+	sleep 2
+	i=$((i + 1))
+	[ $i -lt 30 ] || exit 75    # systemd restarts it (RestartForceExitStatus)
+done
+
+conf=${XDG_RUNTIME_DIR:?}/gts9p-mtp/umtprd.conf
+mkdir -p "${conf%/*}"
+model=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo 'Linux tablet')
+serial=$(sha256sum < /etc/machine-id | cut -c1-16)
+cat > "$conf" <<CONF
+loop_on_disconnect 1
+umask 022
+storage "$HOME" "Tablet" "rw,locked"
+manufacturer "Samsung"
+product "$model"
+serial "$serial"
+firmware_version "1.0"
+mtp_extensions "microsoft.com: 1.0; android.com: 1.0;"
+interface "MTP"
+usb_vendor_id  0x04E8
+usb_product_id 0x6860
+usb_class 0x6
+usb_subclass 0x1
+usb_protocol 0x1
+usb_dev_version 0x3008
+usb_functionfs_mode 0x1
+usb_dev_path   "$FFS/ep0"
+usb_epin_path  "$FFS/ep1"
+usb_epout_path "$FFS/ep2"
+usb_epint_path "$FFS/ep3"
+usb_max_packet_size 0x200
+CONF
+exec /usr/bin/umtprd -conf "$conf"

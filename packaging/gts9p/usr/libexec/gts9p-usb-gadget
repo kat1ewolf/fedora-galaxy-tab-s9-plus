@@ -1,0 +1,306 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""The tablet's USB device side: one composite gadget for adb and MTP, and
+the "USB data" switch.
+
+The USB-C controller has a single device controller (UDC), so adb (USB
+debugging) and MTP (the owner's files, gts9p-mtp in the session) are two
+FunctionFS functions of one gadget, rebuilt whenever what is wanted changes:
+
+  * adb while gts9u-adbd@USER runs (its gadget hooks call adb-on/adb-off);
+  * MTP for the user of the active graphical session;
+  * neither while USB data is off (/var/lib/gts9p-usb/data-disabled).  Then
+    host-mode USB devices (keyboards, drives) are not authorised either.
+    Charging is the PMIC's and is never affected.
+
+The switch is Fedora's own: it lives in Fedora's /var and is applied by this
+service after boot, so the bootloader, an early boot and Android always find
+the port as it is.  The gadget is bound once each function's daemon has
+written its USB descriptors (ep1 exists), and again after one restarts.
+
+    gts9p-usb-gadget daemon          keep the gadget as wanted (the service)
+    gts9p-usb-gadget adb-on USER     before adbd starts: its function and mount
+    gts9p-usb-gadget adb-off         after adbd stopped
+    gts9p-usb-gadget apply           once now (adbd wrote its descriptors)
+    gts9p-usb-gadget data on|off     the USB data switch (Galaxy Companion)
+    gts9p-usb-gadget status          what is wanted and what is there
+"""
+import fcntl
+import os
+import pwd
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GADGET = Path("/sys/kernel/config/usb_gadget/gts9p")
+OLD_ADB_GADGET = Path("/sys/kernel/config/usb_gadget/gts9u-adb")
+CONFIG = GADGET / "configs/c.1"
+FFS = Path("/dev/usb-ffs")
+RUN = Path("/run/gts9p-usb")
+ADB_USER = RUN / "adb-user"
+DATA_OFF = Path("/var/lib/gts9p-usb/data-disabled")
+LOCK = RUN / "lock"
+INTERVAL = 2
+
+
+def log(message):
+    print(f"gts9p-usb-gadget: {message}", flush=True)
+
+
+def write(path, value):
+    Path(path).write_text(f"{value}\n")
+
+
+def read(path, default=""):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return default
+
+
+def udc_name():
+    names = sorted(os.listdir("/sys/class/udc")) if os.path.isdir("/sys/class/udc") else []
+    return names[0] if names else None
+
+
+def keyfile(path):
+    values = {}
+    for line in read(path).splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            values[key] = value
+    return values
+
+
+def session_user():
+    """The user of the active graphical session on seat0, or None (greeter).
+
+    From logind's state files: no process to start every INTERVAL."""
+    active = keyfile("/run/systemd/seats/seat0").get("ACTIVE")
+    if not active:
+        return None
+    session = keyfile(f"/run/systemd/sessions/{active}")
+    if session.get("CLASS") != "user" or session.get("TYPE") not in ("wayland", "x11"):
+        return None
+    return session.get("USER") or None
+
+
+def wanted():
+    """{function: user} the gadget should have."""
+    if DATA_OFF.exists():
+        return {}
+    functions = {}
+    adb = read(ADB_USER)
+    if adb:
+        functions["adb"] = adb
+    mtp = session_user()
+    if mtp:
+        functions["mtp"] = mtp
+    return functions
+
+
+# -- host mode: authorising devices ------------------------------------------
+
+def authorise_host(allowed):
+    value = "1" if allowed else "0"
+    for hub in Path("/sys/bus/usb/devices").glob("usb*"):
+        if read(hub / "authorized_default") != value:
+            try:
+                write(hub / "authorized_default", value)
+            except OSError:
+                pass
+    for device in Path("/sys/bus/usb/devices").iterdir():
+        name = device.name
+        if name.startswith("usb") or ":" in name:
+            continue        # root hubs stay; interfaces follow their device
+        if read(device / "authorized", value) != value:
+            try:
+                write(device / "authorized", value)
+            except OSError:
+                pass
+
+
+# -- the gadget -------------------------------------------------------------
+
+def mounted(path):
+    return os.path.ismount(path)
+
+
+def unbind():
+    if read(GADGET / "UDC"):
+        try:
+            write(GADGET / "UDC", "")
+        except OSError:
+            pass
+
+
+def remove_function(name):
+    unbind()
+    link = CONFIG / f"ffs.{name}"
+    if link.is_symlink():
+        link.unlink()
+    mount = FFS / name
+    if mounted(mount):
+        subprocess.run(["umount", str(mount)], check=False)
+    for path in (GADGET / f"functions/ffs.{name}", mount):
+        try:
+            path.rmdir()
+        except OSError:
+            pass
+
+
+def remove_old_adb_gadget():
+    """The adb-only gadget of earlier versions (gts9u-adb)."""
+    if not OLD_ADB_GADGET.is_dir():
+        return
+    if read(OLD_ADB_GADGET / "UDC"):
+        write(OLD_ADB_GADGET / "UDC", "")
+    link = OLD_ADB_GADGET / "configs/c.1/ffs.adb"
+    if link.is_symlink():
+        link.unlink()
+    for path in ("configs/c.1/strings/0x409", "configs/c.1", "functions/ffs.adb", "strings/0x409", ""):
+        try:
+            (OLD_ADB_GADGET / path).rmdir()
+        except OSError:
+            pass
+
+
+def teardown():
+    if not GADGET.is_dir():
+        return
+    unbind()
+    for link in CONFIG.glob("ffs.*"):
+        remove_function(link.name[len("ffs."):])
+    for function in (GADGET / "functions").glob("ffs.*"):
+        remove_function(function.name[len("ffs."):])
+    for path in ("configs/c.1/strings/0x409", "configs/c.1", "strings/0x409", ""):
+        try:
+            (GADGET / path).rmdir()
+        except OSError:
+            pass
+
+
+def create(functions):
+    if not os.path.ismount("/sys/kernel/config"):
+        subprocess.run(["mount", "-t", "configfs", "none", "/sys/kernel/config"], check=False)
+    remove_old_adb_gadget()
+    (GADGET / "strings/0x409").mkdir(parents=True, exist_ok=True)
+    (CONFIG / "strings/0x409").mkdir(parents=True, exist_ok=True)
+    if "mtp" in functions:
+        vendor, product = 0x04E8, 0x6860       # Samsung Galaxy, MTP (+ adb)
+    else:
+        vendor, product = 0x18D1, 0x4EE7       # Google adb: the Android udev rules
+    if read(GADGET / "idVendor") != f"0x{vendor:04x}" or read(GADGET / "idProduct") != f"0x{product:04x}":
+        unbind()
+        write(GADGET / "idVendor", f"0x{vendor:04x}")
+        write(GADGET / "idProduct", f"0x{product:04x}")
+    model = read("/proc/device-tree/model", "Linux tablet").replace("\0", "") or "Linux tablet"
+    write(GADGET / "strings/0x409/manufacturer", "Samsung")
+    write(GADGET / "strings/0x409/product", model)
+    # Stable for this installation without naming the hardware's own serial.
+    serial = subprocess.run(["sha256sum"], input=read("/etc/machine-id").encode(),
+                            capture_output=True).stdout.decode()[:16]
+    write(GADGET / "strings/0x409/serialnumber", serial)
+    write(CONFIG / "strings/0x409/configuration", ",".join(sorted(functions)))
+    write(CONFIG / "MaxPower", "500")
+
+
+def function_user(name):
+    """The owner of a function's FunctionFS mount (its daemon's user)."""
+    try:
+        return pwd.getpwuid((FFS / name).stat().st_uid).pw_name if mounted(FFS / name) else None
+    except (OSError, KeyError):
+        return None
+
+
+def add_function(name, user):
+    unbind()
+    function = GADGET / f"functions/ffs.{name}"
+    function.mkdir(exist_ok=True)
+    mount = FFS / name
+    mount.mkdir(parents=True, exist_ok=True)
+    if not mounted(mount):
+        entry = pwd.getpwnam(user)
+        subprocess.run(["mount", "-t", "functionfs", "-o",
+                        f"uid={entry.pw_uid},gid={entry.pw_gid}", name, str(mount)], check=True)
+    link = CONFIG / f"ffs.{name}"
+    if not link.is_symlink():
+        link.symlink_to(function)
+
+
+def apply():
+    """Make the gadget what is wanted; bind it once every daemon is ready."""
+    RUN.mkdir(exist_ok=True)
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        authorise_host(not DATA_OFF.exists())
+        functions = wanted()
+        if not functions:
+            teardown()
+            return
+        create(functions)
+        present = {link.name[len("ffs."):] for link in CONFIG.glob("ffs.*")}
+        for name in present - set(functions):
+            remove_function(name)
+        for name, user in functions.items():
+            if name in present and function_user(name) not in (None, user):
+                remove_function(name)       # another user's session now
+            try:
+                add_function(name, user)
+            except (OSError, KeyError, subprocess.CalledProcessError) as error:
+                log(f"cannot add {name} for {user}: {error}")
+                return
+        ready = all((FFS / name / "ep1").exists() for name in functions)
+        udc = udc_name()
+        if ready and udc and not read(GADGET / "UDC"):
+            try:
+                write(GADGET / "UDC", udc)
+                log(f"bound ({', '.join(sorted(functions))})")
+            except OSError as error:
+                log(f"cannot bind {udc}: {error}")
+
+
+def status():
+    print(f"data: {'off' if DATA_OFF.exists() else 'on'}")
+    print(f"wanted: {wanted()}")
+    print(f"present: {sorted(link.name for link in CONFIG.glob('ffs.*')) if GADGET.is_dir() else []}")
+    print(f"bound: {read(GADGET / 'UDC') or 'no'}")
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else ""
+    if command == "daemon":
+        while True:
+            try:
+                apply()
+            except OSError as error:
+                log(f"{error}")
+            time.sleep(INTERVAL)
+    elif command == "adb-on" and len(argv) > 2:
+        pwd.getpwnam(argv[2])
+        RUN.mkdir(exist_ok=True)
+        write(ADB_USER, argv[2])
+        apply()
+    elif command == "adb-off":
+        ADB_USER.unlink(missing_ok=True)
+        apply()
+    elif command == "data" and len(argv) > 2 and argv[2] in ("on", "off"):
+        if argv[2] == "off":
+            DATA_OFF.parent.mkdir(parents=True, exist_ok=True)
+            DATA_OFF.touch()
+        else:
+            DATA_OFF.unlink(missing_ok=True)
+        apply()
+    elif command == "apply":
+        apply()
+    elif command == "status":
+        status()
+    else:
+        print(__doc__.split("\n\n")[-1], file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

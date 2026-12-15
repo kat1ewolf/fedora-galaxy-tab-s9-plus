@@ -14,5 +14,7 @@
 # than add to it, and whichever sorted last would win.  The dual boot entry
 # comes from ubuntu-gts9u-companion, so that package must be installed for it
 # to appear — an unknown UUID in this list is ignored, not an error.
+# touchup@mityax comes from gnome-shell-extension-touchup (gts9p-device
+# requires it).
 [org.gnome.shell]
-enabled-extensions=['flashlight@ubuntu-gts9u', 'gts9u-fingerprint-overlay@agcarbajo', 'dualboot@agcarbajo.github.io', 'spen-dock@agcarbajo.github.io']
+enabled-extensions=['flashlight@ubuntu-gts9u', 'gts9u-fingerprint-overlay@agcarbajo', 'dualboot@agcarbajo.github.io', 'spen-dock@agcarbajo.github.io', 'touchup@mityax']

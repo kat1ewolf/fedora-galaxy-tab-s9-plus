@@ -38,6 +38,9 @@ Requires:       gts9p-fingerprint
 # Gts9uPresented, for the fingerprint overlay extension
 Requires:       gts9p-presented-bridge
 Requires:       dconf
+# The port's MTP file access (gts9p-mtp) and its touch extension
+Requires:       umtprd
+Requires:       gnome-shell-extension-touchup
 # gts9p-boot-logo: the bootloader's logo to a PNG
 Requires:       python3-gobject-base
 Requires:       gdk-pixbuf2

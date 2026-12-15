@@ -2,3 +2,4 @@
 enable ubuntu-gts9u-audio-hotplug.service
 enable galaxy-companion-haptics-enable.service
 enable galaxy-companion-update-check.timer
+enable gts9p-mtp.service
