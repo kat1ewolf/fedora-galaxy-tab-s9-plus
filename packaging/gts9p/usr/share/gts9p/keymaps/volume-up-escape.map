@@ -1,0 +1,4 @@
+# Volume up (KEY_VOLUMEUP, gpio-keys) is Escape on the text console, so it
+# switches Plymouth's boot splash to the boot log, as Escape on a keyboard
+# does.  The desktop reads keys itself and is not affected.
+keycode 115 = Escape
