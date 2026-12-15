@@ -3429,3 +3429,22 @@ only with a Type-C partner in device role (the UDC refuses with nothing
 attached).  umtprd needed its IPC queue within the unprivileged limit and
 the tablet must reconnect after Allow (KDE's kmtpd reads storages at
 connect only).  Owner-tested with KDE on Linux: files, adb and both prompts.
+
+## 2026-12-15: proximity, charge voltage, HID drivers, S Pen tilt (kernel 851)
+
+Proximity: libssc's registry lookup answers "No 'proximity' sensor
+available": the S9+ has none (new mark ➖).  Charge voltage: the stock
+sm5714-charger.ko's chg_set_batreg writes register 0x1A bits 5:0 (above
+4050 mV: (mV - 4050) / 10 + 6); it reads 0x67 = 4380 mV on Fedora, the same
+as One UI's capture, and Linux never writes it.  HID: hid-apple was =m and
+no module tree is shipped; the common keyboard/mouse/touchpad HID drivers
+are now built in (config-gts9uwifi.fragment).
+
+S Pen tilt: left/right was right, top/bottom an offset value stuck at 0.
+getevent on Samsung's driver in One UI (root over adb) while leaning the
+pen each way: tilts signed +/-63 (0 upright), distance 0-100.  Our byte 7
+behaved as that distance and byte 9 as tilt X: offsets corrected, and tilt
+now goes through the same invert/swap as the position, at 57 units per
+radian.  Fedora capture after: right +49, left -60, top -60, bottom +55.
+Galaxy Companion's S Pen test printed GTK's normalised tilt (-1..1) as
+degrees; now x90.
