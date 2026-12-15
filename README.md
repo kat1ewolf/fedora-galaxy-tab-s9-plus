@@ -18,9 +18,7 @@ like any Fedora system.
 | Desktop                                                           |      ✅ | GNOME 51, Wayland, GDM and the first-run setup                                              |
 | GPU                                                               |      ✅ | Adreno 740 hardware acceleration (Mesa, Vulkan through Turnip)                              |
 | Touchscreen                                                       |      ✅ | Multitouch                                                                                  |
-| S Pen writing                                                     |     🟡 | Hover, pressure, side button work, palm rejection and tilt are buggy                        |
-| S Pen dock                                                        |      ✅ | Insertion, orientation and charging                                                         |
-| S Pen BLE                                                         |      ✅ | Pairing, battery, air gestures and pointer mode                                             |
+| S Pen                                                             |      ✅ | Hover, pressure, tilt, charging, pairng, and air gestures all work                          |
 | [Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion) |      ✅ | Device settings and dual boot                                                               |
 | Power and volume buttons                                          |      ✅ | Power, wake and volume                                                                      |
 | Keyboard cover                                                    |      ❓ | Driver support for the S9+ covers (EF-DX810/815/820/825), untested                          |
@@ -43,7 +41,7 @@ like any Fedora system.
 | USB-C DisplayPort                                                 |      ✅ | External displays; audio over DisplayPort untested                                          |
 | microSD                                                           |      ✅ | Works as expected, mounts as a volune                                                       |
 | NPU, virtual machines                                             |      ❓ | Untested                                                                                    |
-| GPS                                                               |      ❌ | Not supported                                                                               |
+| GPS                                                               |      ✅ | Works in linux apps and android apps                                                        |
 
 ✅ working on the physical tablet · 🟡 partly working or still being
 validated · ❌ unavailable · ❓ not tested
