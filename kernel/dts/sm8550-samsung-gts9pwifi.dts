@@ -2112,21 +2112,6 @@
 	status = "okay";
 };
 
-/*
- * The IP accelerator, as One UI runs it (qcom,ipa-hw-ver 0x18): the modem
- * handshakes with its host driver over QMI as it starts, and without it
- * brought up neither its DMS nor its LOC (GNSS) service (docs/gps.md).
- */
-&ipa {
-	/*
-	 * TrustZone refuses to load ipa_fws (PAS 15) from Linux (-22, in either
-	 * carveout) and the boot chain does not load it ("GSI has not been
-	 * enabled" with "skip"): testing whether the modem loads it.
-	 */
-	qcom,gsi-loader = "modem";
-	status = "okay";
-};
-
 &remoteproc_adsp {
 	firmware-name = "qcom/sm8550/adsp.mdt",
 			"qcom/sm8550/adsp_dtb.mdt";

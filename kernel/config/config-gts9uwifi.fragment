@@ -300,5 +300,6 @@ CONFIG_GUNYAH_IOEVENTFD=y
 
 # rmtfs serves the modem DSP its storage (GNSS, docs/gps.md); no module tree.
 CONFIG_QCOM_RMTFS_MEM=y
-# The modem's IP accelerator (GNSS bring-up, docs/gps.md); no module tree.
-CONFIG_QCOM_IPA=y
+# Qualcomm TEE (object invocation): the modem's location task reaches
+# TrustZone through it via the MINK gateway (docs/gps.md); no module tree.
+CONFIG_QCOMTEE=y
