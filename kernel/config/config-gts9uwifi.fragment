@@ -300,3 +300,5 @@ CONFIG_GUNYAH_IOEVENTFD=y
 
 # rmtfs serves the modem DSP its storage (GNSS, docs/gps.md); no module tree.
 CONFIG_QCOM_RMTFS_MEM=y
+# The modem's IP accelerator (GNSS bring-up, docs/gps.md); no module tree.
+CONFIG_QCOM_IPA=y
