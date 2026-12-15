@@ -1,0 +1,28 @@
+--- a/drivers/clk/qcom/gcc-sm8550.c
++++ b/drivers/clk/qcom/gcc-sm8550.c
+@@ -3063,7 +3063,11 @@
+ 	.pd = {
+ 		.name = "usb30_prim_gdsc",
+ 	},
+-	.pwrsts = PWRSTS_OFF_ON,
++	/*
++	 * Retention, as on SM8650: a wakeup-enabled controller keeps its
++	 * state through system sleep (a USB keyboard can wake the tablet).
++	 */
++	.pwrsts = PWRSTS_RET_ON,
+ 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+ };
+ 
+@@ -3072,7 +3076,11 @@
+ 	.pd = {
+ 		.name = "usb3_phy_gdsc",
+ 	},
+-	.pwrsts = PWRSTS_OFF_ON,
++	/*
++	 * Retention, as on SM8650: a wakeup-enabled controller keeps its
++	 * state through system sleep (a USB keyboard can wake the tablet).
++	 */
++	.pwrsts = PWRSTS_RET_ON,
+ 	.flags = POLL_CFG_GDSCR | RETAIN_FF_ENABLE,
+ };
+ 
