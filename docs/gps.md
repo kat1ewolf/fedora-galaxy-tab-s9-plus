@@ -1,6 +1,27 @@
 # GPS (GNSS) on the SM-X810
 
-Status: **in progress**: the modem DSP boots on Linux, its location service does not appear yet.
+Status: **fixes on Linux, live test (2026-12-15), not packaged yet.** The
+modem's GNSS engine gives a position through QMI LOC once the MINK gateway
+to QTEE runs (below), and GeoClue reads it as NMEA.  Still to do: the
+packages, a cold-boot test and the owner's check in an application.
+
+## How it fits together
+
+```
+GeoClue ── nmea-socket ── gts9p-gnssd ── QMI LOC (QRTR 16) ──┐
+                                                            modem DSP (MPSS)
+gts9p-minkgw ── QRTR 5013 (MinkSocket) ─────────────────────┘   GNSS engine
+     └── libminkadaptor ── /dev/tee0 (qcomtee) ── QTEE (CTunnelInvokeMgr)
+rmtfs -s (starts the modem), pd-mapper, tqftpserv
+```
+
+- The modem's location task registers LOC only once it reaches QTEE through
+  QRTR service 5013, which `gts9p-minkgw` serves.
+- `gts9p-gnssd` is one QMI LOC client: it runs a 1 s periodic session while
+  a reader is connected to its socket and writes NMEA `GGA` and `RMC` from
+  each position report.
+- GeoClue's `network-nmea` source reads that socket (`nmea-socket` in
+  `/etc/geoclue/conf.d/`).
 
 ## Where the GNSS engine is
 
@@ -135,9 +156,6 @@ permissive for the lookup only, with the owner's go-ahead)
   tablet starts at 38 s.
 - Saved: `work/android-qrtr.txt`, `work/android-dmesg-boot.txt`.
 
-Next: announce memshare (52) before the modem boots and log what it asks
-for; then the other host services by elimination.
-
 ### memshare and the file server, ruled out (2026-12-15)
 
 - memshare (52, v1 instance 1) announced on Linux *before* the modem boots
@@ -154,8 +172,6 @@ for; then the other host services by elimination.
   except **LOC (16)** and the modem's **DIAG** services (4097 instances 1
   and 3), which the modem registers once the host offers DIAG control
   (4097 instance 0 on node 1; One UI has it, Linux has no DIAG router).
-  Next candidate: linux-msm's `diag-router` (not packaged in Fedora; built
-  from source) running before the modem starts.
 
 ### Found: the location task waits for the MINK gateway to QTEE (2026-12-15)
 
@@ -186,7 +202,7 @@ for; then the other host services by elimination.
   `mink-idl-compiler` (built from source, not the release binary).
 - **Mainline QTEE works on this SoC:** with `CONFIG_QCOMTEE=y` the kernel
   logs `qcomtee: QTEE version 5.2.0` and `/dev/tee0` appears.
-- `gts9p-minkgw` (work in progress): a small gateway on MinkSocket +
+- `gts9p-minkgw`: a small gateway on MinkSocket +
   libminkadaptor that publishes 5013/1/1 and answers `open(124)` from
   QTEE's client environment.  The public MinkSocket needs a few things
   filled in to build: generated IDL headers, an `IPrimordial` IDL
@@ -199,9 +215,38 @@ Ruled out on the way: memshare (announced before boot, never contacted)
 and the file server (same requests as on One UI at the same time; only
 `unlink` of `mcfg.tmp` differs).
 
-Earlier plan: One UI's kernel log from boot (`dmesg` as root soon after boot, IPA,
-GSI and PIL lines), to see how and when One UI loads `ipa_fws`.  Then the
-same service list on One UI (a static `qrtr-lookup`, built from
-linux-msm/qrtr 1.1, works on the tablet; run it as root over adb) and
-One UI's location logs (`logcat` LocSvc), to see whether LOC exists there,
-on which node, and what One UI sends the modem first.
+### Working: LOC up and fixes (2026-12-15, kernel 865)
+
+- `gts9p-minkgw` started by hand with the modem already up (it retries
+  every few seconds, so no reboot is needed):
+  `serving QRTR 5013 (v1, instance 1)`, then `open(124) in QTEE: 0` and
+  `register: modem object kept as handle 0`, and **LOC (16, v2) appears**
+  on the modem at once.
+- A plain LOC client is then refused: `QMI_LOC_REG_EVENTS` answers
+  `InvalidArgument` and a session ends at once with status 7 ("engine
+  locked").  The modem log shows why: `locClnt_SetEventRegMaskLocked: ...
+  clientStrId validation failed`.  The modem serves only clients that name
+  themselves like Qualcomm's HAL.  One UI's `libloc_api_v02.so`
+  (`locClientRegisterEventMask`, read from the vendor partition) sends TLV
+  0x10 `clientStrId` "MHAL" (the master client; "HAL" otherwise, at most 4
+  characters), 0x11 `clientType` 1 (AFW) and 0x12
+  `enablePosRequestNotification` 0.  With those, registration succeeds.
+- Then `QMI_LOC_START` (periodic, high accuracy, 1 s) gives position
+  reports with status 0: **25 fixes in 60 s**, horizontal
+  uncertainty 5.4 m falling to 3.5 m, 13 to 39 satellites used, HDOP 0.6 to
+  0.9, technology "satellite".  No assistance data, no network.
+- qmicli (libqmi 1.36) is not enough: each run opens a new QRTR client,
+  and it cannot send the client-ID TLVs.  `--loc-set-engine-lock=none` was
+  tried before the cause was found (the lock read "mt", which only affects
+  network-initiated sessions); the modem keeps it in its EFS, which rmtfs
+  never writes back, so it is back to the default after a reboot.
+- `QMI_LOC_SET_NMEA_TYPES` is "NotSupported" and the modem sends no NMEA
+  events: `gts9p-gnssd` writes the sentences itself.
+- GeoClue: a test client asking for the exact level got `GPS GGA+RMC`
+  locations once SELinux allowed `geoclue_t` to connect to the socket
+  (`gts9p_gnss_runtime_t`, in `packaging/selinux`).  GeoClue derives
+  accuracy only from HDOP (no `GST`) and maps HDOP 1 or less to 0 m, so
+  applications see "0 m" for good fixes.
+- Diagnostics left on the tablet: the `diag-router` and logger drop-in on
+  rmtfs, a priority-400 local build of the `gts9p` SELinux module, and the
+  hand-installed gateway, daemon and units.  To be replaced by packages.
