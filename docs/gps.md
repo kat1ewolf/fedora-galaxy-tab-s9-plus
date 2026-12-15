@@ -117,7 +117,28 @@ or the software-options file read differently.
 - The QRTR tracepoints only show the host's own name-service traffic: the
   modem resolves its lookups on its side.
 
-Next: One UI's kernel log from boot (`dmesg` as root soon after boot, IPA,
+### One UI's QRTR services (2026-12-15, `qrtr-lookup` as root, SELinux
+permissive for the lookup only, with the owner's go-ahead)
+
+- **Modem (node 0): the same services as on Linux, plus LOC** (16, v2,
+  port 68, registered right after service 74).  No DMS and no IPA service on
+  One UI either: the Wi-Fi model's modem runs only GNSS, so the missing DMS
+  is normal and IPA is not what holds LOC back (the IPA kernels above are a
+  dead end; the DTS goes back to IPA disabled).
+- **Host side (node 1), on One UI and not on Linux:** 52 "Dynamic Heap
+  Memory Sharing" (memshare, instance 1), 53 (instance 16), 1053, 1059,
+  1070, 4097 (DIAG control), 5004, 5009, 5013.  Linux offers only 14
+  (rmtfs), 64 (servloc) and 4096 (TFTP).
+- memshare matches One UI's DT client 1 (5 MB, on request, the downstream
+  GPS client): the first candidate for what the modem's location domain
+  waits for.  No memshare lines in One UI's logs; its kernel log on a booted
+  tablet starts at 38 s.
+- Saved: `work/android-qrtr.txt`, `work/android-dmesg-boot.txt`.
+
+Next: announce memshare (52) before the modem boots and log what it asks
+for; then the other host services by elimination.
+
+Earlier plan: One UI's kernel log from boot (`dmesg` as root soon after boot, IPA,
 GSI and PIL lines), to see how and when One UI loads `ipa_fws`.  Then the
 same service list on One UI (a static `qrtr-lookup`, built from
 linux-msm/qrtr 1.1, works on the tablet; run it as root over adb) and
