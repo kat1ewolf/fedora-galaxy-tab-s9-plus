@@ -759,6 +759,7 @@ static irqreturn_t samsung_wacom_irq(int irq, void *dev_id)
 	struct input_dev *input = wacom->input;
 	u8 data[WACOM_REPORT_SIZE];
 	unsigned int pressure;
+	int tilt_x, tilt_y;
 	unsigned long flags;
 	bool in_range, tip, barrel, first;
 	unsigned int missed;
@@ -848,8 +849,24 @@ static irqreturn_t samsung_wacom_irq(int irq, void *dev_id)
 			       get_unaligned_be16(&data[WACOM_REPORT_Y]),
 			       false);
 	input_report_abs(input, ABS_PRESSURE, pressure);
-	input_report_abs(input, ABS_TILT_X, (s8)data[WACOM_REPORT_TILT_X]);
-	input_report_abs(input, ABS_TILT_Y, (s8)data[WACOM_REPORT_TILT_Y]);
+	/*
+	 * Tilt is in the digitiser's axes, like the position, so it needs the
+	 * same transform touchscreen_report_pos() gives the position: on the
+	 * S9+ the axes are swapped and X inverted (touchscreen-swapped-x-y,
+	 * touchscreen-inverted-x).  Raw, the desktop saw the pen leaning along
+	 * the wrong axis, one of them mirrored.  Same order as the helper:
+	 * invert the digitiser's axes, then swap.
+	 */
+	tilt_x = (s8)data[WACOM_REPORT_TILT_X];
+	tilt_y = (s8)data[WACOM_REPORT_TILT_Y];
+	if (wacom->props.invert_x)
+		tilt_x = -tilt_x;
+	if (wacom->props.invert_y)
+		tilt_y = -tilt_y;
+	if (wacom->props.swap_x_y)
+		swap(tilt_x, tilt_y);
+	input_report_abs(input, ABS_TILT_X, tilt_x);
+	input_report_abs(input, ABS_TILT_Y, tilt_y);
 	input_report_abs(input, ABS_DISTANCE, data[WACOM_REPORT_DISTANCE]);
 	input_report_key(input, BTN_TOOL_PEN, 1);
 	input_report_key(input, BTN_TOUCH, tip);
@@ -1006,6 +1023,9 @@ static int samsung_wacom_probe(struct i2c_client *client)
 			     features.tilt_x_max, 0, 0);
 	input_set_abs_params(input, ABS_TILT_Y, -features.tilt_y_max,
 			     features.tilt_y_max, 0, 0);
+	/* Degrees, as in Wacom's own driver: 57 units per radian for libinput. */
+	input_abs_set_res(input, ABS_TILT_X, 57);
+	input_abs_set_res(input, ABS_TILT_Y, 57);
 	input_abs_set_res(input, ABS_X, features.x_max / 155);
 	input_abs_set_res(input, ABS_Y, features.y_max / 248);
 
