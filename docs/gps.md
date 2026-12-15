@@ -138,6 +138,25 @@ permissive for the lookup only, with the owner's go-ahead)
 Next: announce memshare (52) before the modem boots and log what it asks
 for; then the other host services by elimination.
 
+### memshare and the file server, ruled out (2026-12-15)
+
+- memshare (52, v1 instance 1) announced on Linux *before* the modem boots
+  (a listener started from rmtfs's `ExecStartPre`): the modem never sends
+  it anything.  Not what LOC waits for at boot.
+- The modem's file-server session on One UI, request by request, is the
+  same as on Linux, at the same time (its configuration requests end about
+  10 s after the modem starts on both).  The one difference: One UI's server
+  honours `unlink` on `mcfg.tmp` (written, read back, deleted), Fedora's
+  tqftpserv ignores it, so on later boots the first read finds the stale
+  file.  Deleting it before boot changed nothing; tqftpserv should still
+  learn `unlink` before this ships.
+- Modem services, One UI against Linux, instance by instance: identical
+  except **LOC (16)** and the modem's **DIAG** services (4097 instances 1
+  and 3), which the modem registers once the host offers DIAG control
+  (4097 instance 0 on node 1; One UI has it, Linux has no DIAG router).
+  Next candidate: linux-msm's `diag-router` (not packaged in Fedora; built
+  from source) running before the modem starts.
+
 Earlier plan: One UI's kernel log from boot (`dmesg` as root soon after boot, IPA,
 GSI and PIL lines), to see how and when One UI loads `ipa_fws`.  Then the
 same service list on One UI (a static `qrtr-lookup`, built from
