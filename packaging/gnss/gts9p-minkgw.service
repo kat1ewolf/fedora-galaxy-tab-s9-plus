@@ -1,0 +1,22 @@
+[Unit]
+Description=MINK gateway from the modem to QTEE (GNSS)
+Documentation=file:///usr/share/doc/gts9p-gnss/gps.md
+# The modem's location task reaches QTEE through QRTR service 5013 before it
+# offers its location service; One UI's ssgtzd does this job there.
+ConditionPathExists=/dev/tee0
+Before=rmtfs.service
+
+[Service]
+ExecStart=/usr/libexec/gts9p-minkgw
+Restart=on-failure
+RestartSec=2
+RestrictAddressFamilies=AF_UNIX AF_QIPCRTR
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/tee0 rw
+
+[Install]
+WantedBy=multi-user.target

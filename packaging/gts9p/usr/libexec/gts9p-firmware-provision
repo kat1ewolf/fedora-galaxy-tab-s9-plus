@@ -25,6 +25,8 @@ Linux looks for it:
                            etc/sensors/config/, sns_reg_config   the sensor tree
   persist (ext4)           sensors/registry/         the sensor tree
   dsp (ext4)               cdsp/, adsp/libsns_*, adsp/sns_tppe.so   the DSP trees
+  modem (vfat, --modem)    image/modem*, modem_dtb*, modemr.jsn, modem_pr/
+                                                     /usr/lib/firmware/qcom/sm8550/
 
 The sensor tree (/usr/share/qcom/sm8550/Samsung/gts9uwifi, read by
 hexagonrpcd) is One UI's own: the registry One UI generated on this unit,
@@ -40,10 +42,13 @@ Nothing is ever written to the source partitions: ext4 is read through
 mount -o ro,noload, vfat ro, the vendor partition through a read-only loop
 device over its extent of super.
 
-    gts9p-firmware-provision [--sensor-registry] [--root DIR] [--check] [--force]
+    gts9p-firmware-provision [--sensor-registry | --modem] [--root DIR] [--check] [--force]
 
 --sensor-registry reads only the sensor registry from persist (the unit's
 factory calibration of the motion and light sensors) into the sensor tree.
+
+--modem reads only the modem DSP's firmware (the GNSS engine, docs/gps.md)
+from the modem partition; gts9p-gnss runs it before the modem starts.
 
 --root installs under DIR instead of / (tests).  --check reports what would
 change and writes nothing.  Without --force, an installation whose recorded
@@ -68,6 +73,7 @@ FINGERPRINT_PROVISION = Path('/usr/libexec/ubuntu-gts9u-fingerprint-provision')
 PUBLIC = Path('/usr/share/gts9p-firmware')
 STATE = Path('/var/lib/gts9p-firmware/provenance.json')
 SENSOR_STATE = Path('/var/lib/gts9p-firmware/sensor-registry.json')
+MODEM_STATE = Path('/var/lib/gts9p-firmware/modem.json')
 SENSOR_TREE = 'usr/share/qcom/sm8550/Samsung/gts9uwifi'
 FW = 'usr/lib/firmware'
 
@@ -309,6 +315,28 @@ def collect_dsp(root, stage):
                    f'{SENSOR_TREE}/dsp/adsp/{name}', f'dsp:adsp/{name}')
 
 
+def collect_modem(root, stage):
+    image = root / 'image'
+    for name in ('modem.mdt', 'modem_dtb.mdt', 'modemr.jsn'):
+        need(image / name, 'modem firmware')
+    for p in sorted(image.iterdir()):
+        name = p.name.lower()
+        if p.is_file() and (name.startswith(('modem.', 'modem_dtb.')) or name == 'modemr.jsn'):
+            stage.copy(p, f'{FW}/qcom/sm8550/{name}', f'modem:image/{p.name}')
+    pr = image / 'modem_pr'
+    for p in sorted(pr.rglob('*')) if pr.is_dir() else ():
+        if p.is_file():
+            rel = p.relative_to(image).as_posix()
+            stage.copy(p, f'{FW}/qcom/sm8550/{rel}', f'modem:image/{rel}')
+
+
+def collect_modem_only(helpers):
+    stage = Stage()
+    with helpers.Mount('modem', 'vfat') as root:
+        collect_modem(root, stage)
+    return stage
+
+
 def collect_sensor_registry(helpers):
     stage = Stage()
     with helpers.Mount('persist', 'ext4', 'ro,noload') as root:
@@ -383,15 +411,19 @@ def main(argv=None):
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--force', action='store_true')
     parser.add_argument('--public', type=Path, default=PUBLIC)
-    parser.add_argument('--sensor-registry', action='store_true')
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument('--sensor-registry', action='store_true')
+    which.add_argument('--modem', action='store_true')
     args = parser.parse_args(argv)
-    state = args.root / (SENSOR_STATE if args.sensor_registry else STATE).relative_to('/')
+    state = args.root / (SENSOR_STATE if args.sensor_registry else
+                         MODEM_STATE if args.modem else STATE).relative_to('/')
 
     if not args.force and not args.check and installed_complete(args.root, state):
         return 0
     helpers = load_partition_helpers()
     try:
         stage = (collect_sensor_registry(helpers) if args.sensor_registry
+                 else collect_modem_only(helpers) if args.modem
                  else collect(helpers, args.public))
         changed = install(stage, args.root, state, args.check)
     except (ProvisionError, helpers.ProvisionError) as error:

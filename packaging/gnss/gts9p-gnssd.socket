@@ -1,0 +1,11 @@
+[Unit]
+Description=NMEA from the modem's GNSS engine (socket for GeoClue)
+Documentation=file:///usr/share/doc/gts9p-gnss/gps.md
+
+[Socket]
+ListenStream=/run/gts9p-gnssd.sock
+SocketUser=geoclue
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Install the modem DSP firmware from the modem partition (GNSS)
+Documentation=file:///usr/share/doc/gts9p-gnss/gps.md
+# Read-only from the tablet's own modem partition; does nothing once the
+# recorded files are in place.
+Before=rmtfs.service
+RequiresMountsFor=/usr/lib/firmware /var/lib
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9p-firmware-provision --modem
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

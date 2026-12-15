@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+out=${1:?usage: prepare OUTDIR}
+[ -z "$(git -C "$repo" status --porcelain -- packaging/gnss docs/gps.md)" ] ||
+	{ echo "gts9p-gnss: uncommitted changes in packaging/gnss or docs/gps.md" >&2; exit 1; }
+git -C "$repo" archive --format=tar --prefix=gnss/ HEAD:packaging/gnss > "$out/gts9p-gnss.tar"
+cp "$repo/docs/gps.md" "$out/gps.md"
+printf 'gts9p_release %s.git%s\n' "$(git -C "$repo" rev-list --count HEAD)" \
+	"$(git -C "$repo" rev-parse --short HEAD)" > "$out/defines"

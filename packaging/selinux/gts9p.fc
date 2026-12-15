@@ -4,3 +4,4 @@
 /var/lib/ubuntu-gts9u/fingerprint(/.*)?	gen_context(system_u:object_r:gts9p_fingerprint_state_t,s0)
 /dev/tee[0-9]+			-c	gen_context(system_u:object_r:gts9p_secure_device_t,s0)
 /dev/k250a			-c	gen_context(system_u:object_r:gts9p_secure_device_t,s0)
+/run/gts9p-gnssd\.sock		-s	gen_context(system_u:object_r:gts9p_gnss_runtime_t,s0)

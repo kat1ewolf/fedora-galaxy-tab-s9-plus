@@ -24,6 +24,8 @@ Requires:       pd-mapper
 Requires:       bluez
 # The charging screen for the charger boot.
 Requires:       gts9p-charger
+# GPS through the modem DSP (docs/gps.md).
+Requires:       gts9p-gnss
 Requires:       bluez-deprecated
 # The sensor stack (packages/libssc, hexagonrpc, iio-sensor-proxy): Fedora's
 # own iio-sensor-proxy has no SSC support.

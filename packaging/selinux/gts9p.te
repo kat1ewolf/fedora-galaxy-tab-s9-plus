@@ -7,6 +7,8 @@ policy_module(gts9p, 1.0)
 
 gen_require(`
 	type fprintd_t;
+	type geoclue_t;
+	type unconfined_service_t;
 	type xdm_t;
 	type iiosensorproxy_t;
 	type NetworkManager_t;
@@ -31,6 +33,10 @@ files_type(gts9p_fingerprint_state_t)
 type gts9p_secure_device_t;
 dev_node(gts9p_secure_device_t)
 
+# /run/gts9p-gnssd.sock: NMEA from the modem's GNSS engine (gts9p-gnssd).
+type gts9p_gnss_runtime_t;
+files_pid_file(gts9p_gnss_runtime_t)
+
 # fprintd with the EL721 driver
 manage_dirs_pattern(fprintd_t, gts9p_fingerprint_runtime_t, gts9p_fingerprint_runtime_t)
 manage_files_pattern(fprintd_t, gts9p_fingerprint_runtime_t, gts9p_fingerprint_runtime_t)
@@ -50,6 +56,10 @@ list_dirs_pattern(xdm_t, gts9p_fingerprint_runtime_t, gts9p_fingerprint_runtime_
 read_files_pattern(xdm_t, gts9p_fingerprint_runtime_t, gts9p_fingerprint_runtime_t)
 allow xdm_t gts9p_fingerprint_runtime_t:dir watch;
 allow xdm_t gts9p_fingerprint_runtime_t:file watch;
+
+# GeoClue reads NMEA from gts9p-gnssd (docs/gps.md).
+allow geoclue_t gts9p_gnss_runtime_t:sock_file write;
+allow geoclue_t unconfined_service_t:unix_stream_socket connectto;
 
 # iio-sensor-proxy with SSC (libssc, hexagonrpc): user lookup, journal.
 auth_read_passwd(iiosensorproxy_t)

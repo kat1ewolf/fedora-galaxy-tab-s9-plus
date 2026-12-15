@@ -1,0 +1,233 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""gts9p-gnssd: NMEA from the SM-X810 modem's GNSS engine, for GeoClue.
+
+The modem's QMI location service (LOC, QRTR service 16) does the positioning
+(docs/gps.md).  This serves NMEA 0183 (GGA, RMC) on a unix stream socket that
+systemd passes in (gts9p-gnssd.socket), which GeoClue reads through its
+"nmea-socket" option.  A tracking session runs only while a reader is
+connected, so the engine is off when nothing wants a position.
+"""
+import math, os, selectors, socket, struct, sys, time
+
+AF_QIPCRTR = 42
+QRTR_NS = (1, 0xfffffffe)   # (QRTR_NODE_BCAST, QRTR_PORT_CTRL)
+QRTR_TYPE_NEW_SERVER, QRTR_TYPE_DEL_SERVER, QRTR_TYPE_NEW_LOOKUP = 4, 5, 10
+LOC_SERVICE = 16
+
+QMI_LOC_REG_EVENTS, QMI_LOC_START, QMI_LOC_STOP = 0x21, 0x22, 0x23
+QMI_LOC_EVENT_POSITION_REPORT = 0x24
+EVENT_POSITION_REPORT = 0x1
+SESSION_ID = 1
+# The modem only serves clients that name themselves like Qualcomm's HAL
+# (libloc_api_v02 registers as "MHAL", client type 1 = AFW).
+CLIENT_STR_ID, CLIENT_TYPE = b"MHAL", 1
+FIX_INTERVAL_MS = 1000
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def tlv(t, v):
+    return struct.pack("<BH", t, len(v)) + v
+
+
+def parse_tlvs(b):
+    out = {}
+    while len(b) >= 3:
+        t, n = struct.unpack_from("<BH", b)
+        out[t] = b[3:3 + n]
+        b = b[3 + n:]
+    return out
+
+
+def nmea(body):
+    cs = 0
+    for c in body.encode():
+        cs ^= c
+    return ("$%s*%02X\r\n" % (body, cs)).encode()
+
+
+def deg_min(v, width, hemis):
+    h = hemis[0] if v >= 0 else hemis[1]
+    v = abs(v)
+    d = int(v)
+    m = (v - d) * 60
+    if round(m, 4) >= 60:
+        d, m = d + 1, 0.0
+    return "%0*d%07.4f" % (width, d, m), h
+
+
+class Fix:
+    def __init__(self, t):
+        f = lambda k, fmt: struct.unpack("<" + fmt, t[k])[0] if k in t else None
+        self.lat, self.lon = f(0x10, "d"), f(0x11, "d")
+        self.hunc = f(0x12, "f")
+        self.speed = f(0x18, "f")                 # m/s
+        self.alt_ell, self.alt_msl = f(0x1a, "f"), f(0x1b, "f")
+        self.heading = f(0x20, "f")
+        self.hdop = struct.unpack_from("<fff", t[0x24])[1] if 0x24 in t else None
+        self.utc_ms = f(0x25, "Q")
+        self.nsv = t[0x2c][0] if 0x2c in t and t[0x2c] else 0
+
+    def sentences(self):
+        if self.lat is None or self.lon is None or self.utc_ms is None:
+            return b""
+        ts = time.gmtime(self.utc_ms // 1000)
+        hms = "%02d%02d%02d.%02d" % (ts.tm_hour, ts.tm_min, ts.tm_sec,
+                                     self.utc_ms % 1000 // 10)
+        lat, ns = deg_min(self.lat, 2, "NS")
+        lon, ew = deg_min(self.lon, 3, "EW")
+        hdop = "%.1f" % self.hdop if self.hdop is not None else ""
+        alt = "%.1f" % self.alt_msl if self.alt_msl is not None else ""
+        sep = ("%.1f" % (self.alt_ell - self.alt_msl)
+               if None not in (self.alt_ell, self.alt_msl) else "")
+        gga = "GPGGA,%s,%s,%s,%s,%s,1,%02d,%s,%s,M,%s,M,," % (
+            hms, lat, ns, lon, ew, self.nsv, hdop, alt, sep)
+        knots = "%.2f" % (self.speed * 1.943844) if self.speed is not None else ""
+        course = ("%.1f" % self.heading
+                  if self.heading is not None and not math.isnan(self.heading) else "")
+        rmc = "GPRMC,%s,A,%s,%s,%s,%s,%s,%s,%02d%02d%02d,,,A" % (
+            hms, lat, ns, lon, ew, knots, course,
+            ts.tm_mday, ts.tm_mon, ts.tm_year % 100)
+        return nmea(gga) + nmea(rmc)
+
+
+class Loc:
+    """One QMI LOC client over QRTR."""
+
+    def __init__(self, server):
+        self.server = server
+        self.sock = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+        self.txn = 0
+        self.running = False
+
+    def send(self, msg, tlvs):
+        self.txn = self.txn % 0xffff + 1
+        self.sock.sendto(struct.pack("<BHHH", 0, self.txn, msg, len(tlvs)) + tlvs,
+                         self.server)
+
+    def start(self):
+        self.send(QMI_LOC_REG_EVENTS,
+                  tlv(0x01, struct.pack("<Q", EVENT_POSITION_REPORT)) +
+                  tlv(0x10, CLIENT_STR_ID) +
+                  tlv(0x11, struct.pack("<I", CLIENT_TYPE)) +
+                  tlv(0x12, b"\0"))
+        self.send(QMI_LOC_START,
+                  tlv(0x01, bytes([SESSION_ID])) +
+                  tlv(0x10, struct.pack("<I", 1)) +      # periodic fixes
+                  tlv(0x11, struct.pack("<I", 3)) +      # high accuracy
+                  tlv(0x13, struct.pack("<I", FIX_INTERVAL_MS)))
+        self.running = True
+        log("tracking started")
+
+    def stop(self):
+        if self.running:
+            self.send(QMI_LOC_STOP, tlv(0x01, bytes([SESSION_ID])))
+            self.running = False
+            log("tracking stopped")
+
+    def close(self):
+        self.stop()
+        self.sock.close()
+
+    def read(self):
+        """Return NMEA bytes for a position report, else b""."""
+        d, addr = self.sock.recvfrom(65536)
+        if addr != self.server or len(d) < 7:
+            return b""
+        flags, txn, msg, n = struct.unpack_from("<BHHH", d)
+        t = parse_tlvs(d[7:7 + n])
+        if flags == 2 and 0x02 in t:
+            result, error = struct.unpack_from("<HH", t[0x02])
+            if result:
+                log("LOC request 0x%02x failed: error %d" % (msg, error))
+            return b""
+        if flags != 4 or msg != QMI_LOC_EVENT_POSITION_REPORT or 0x01 not in t:
+            return b""
+        status = struct.unpack("<I", t[0x01])[0]
+        if status != 0:        # 1 = in progress (no fix yet)
+            if status != 1:
+                log("session status %d" % status)
+            return b""
+        return Fix(t).sentences()
+
+
+def main():
+    fds = int(os.environ.get("LISTEN_FDS", "0"))
+    if os.environ.get("LISTEN_PID") != str(os.getpid()) or fds < 1:
+        sys.exit("gts9p-gnssd: start me through gts9p-gnssd.socket")
+    listener = socket.socket(fileno=3)
+    listener.setblocking(False)
+
+    ns = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+    ns.sendto(struct.pack("<IIIII", QRTR_TYPE_NEW_LOOKUP, LOC_SERVICE, 0, 0, 0), QRTR_NS)
+
+    sel = selectors.DefaultSelector()
+    sel.register(listener, selectors.EVENT_READ, "listen")
+    sel.register(ns, selectors.EVENT_READ, "ns")
+    clients = set()
+    loc = None
+
+    def sync():
+        if loc and clients and not loc.running:
+            loc.start()
+        elif loc and not clients:
+            loc.stop()
+
+    while True:
+        for key, _ in sel.select():
+            what = key.data
+            if what == "listen":
+                c, _ = listener.accept()
+                c.setblocking(False)
+                clients.add(c)
+                sel.register(c, selectors.EVENT_READ, "client")
+                sync()
+            elif what == "client":
+                c = key.fileobj
+                try:
+                    gone = not c.recv(4096)
+                except OSError:
+                    gone = True
+                if gone:
+                    sel.unregister(c)
+                    clients.discard(c)
+                    c.close()
+                    sync()
+            elif what == "ns":
+                d = ns.recv(64)
+                if len(d) < 20:
+                    continue
+                typ, svc, inst, node, port = struct.unpack_from("<IIIII", d)
+                if svc != LOC_SERVICE:
+                    continue
+                if typ == QRTR_TYPE_NEW_SERVER and loc is None:
+                    log("LOC service at %d:%d" % (node, port))
+                    loc = Loc((node, port))
+                    sel.register(loc.sock, selectors.EVENT_READ, "loc")
+                    sync()
+                elif (typ == QRTR_TYPE_DEL_SERVER and loc
+                      and loc.server == (node, port)):
+                    log("LOC service gone")
+                    sel.unregister(loc.sock)
+                    loc.running = False    # the session went with the server
+                    loc.sock.close()
+                    loc = None
+            elif what == "loc":
+                out = loc.read()
+                for c in list(clients) if out else ():
+                    try:
+                        c.send(out)
+                    except BlockingIOError:
+                        pass               # a slow reader misses this fix
+                    except OSError:
+                        sel.unregister(c)
+                        clients.discard(c)
+                        c.close()
+                        sync()
+
+
+if __name__ == "__main__":
+    main()

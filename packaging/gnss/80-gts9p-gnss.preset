@@ -1,0 +1,6 @@
+# GPS (gts9p-gnss).  rmtfs, which udev starts when the modem's memory region
+# appears, pulls in the firmware, gateway, pd-mapper and tqftpserv itself
+# (rmtfs.service.d/gts9p-gnss.conf); GeoClue's socket needs enabling.
+enable gts9p-gnssd.socket
+enable gts9p-minkgw.service
+enable gts9p-modem-firmware.service

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+// Reconstructed from libmink/Transport/MinkSocket/sock/Primordial.c usage
+// (the IDL is not in the public minkipc tree).
+interface IPrimordial {
+  method registerSubNotifier(in interface target, in interface handler,
+                             out interface subNotifier);
+};
