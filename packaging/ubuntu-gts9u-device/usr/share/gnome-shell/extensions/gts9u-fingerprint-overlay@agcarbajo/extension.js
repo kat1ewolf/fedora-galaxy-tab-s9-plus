@@ -197,7 +197,25 @@ export default class Gts9uFingerprintOverlay extends Extension {
             null
         );
         this._refreshMonitor();
-        this._startPanelPoll();
+        // The poll runs only while the display is on: with it off the panel
+        // cannot light the sensor, and 20 Hz in the compositor kept the
+        // tablet from idling with the screen off.
+        this._monitorManager = global.backend.get_monitor_manager();
+        this._powerSaveId = this._monitorManager.connect(
+            'power-save-mode-changed', () => this._syncPanelPollPower(true));
+        this._syncPanelPollPower(false);
+    }
+
+    _displayOn() {
+        // Meta.PowerSave.ON is 0; UNSUPPORTED (-1) has no power saving at all.
+        return (this._monitorManager?.power_save_mode ?? 0) <= 0;
+    }
+
+    _syncPanelPollPower(immediate) {
+        if (this._displayOn())
+            this._startPanelPoll(immediate);
+        else
+            this._stopPanelPoll();
     }
 
     _companionCall(method, args) {
@@ -258,6 +276,11 @@ export default class Gts9uFingerprintOverlay extends Extension {
             this._initialHideId = 0;
         }
         this._active = false;
+        if (this._powerSaveId) {
+            this._monitorManager.disconnect(this._powerSaveId);
+            this._powerSaveId = 0;
+        }
+        this._monitorManager = null;
         this._stopPanelPoll();
         this._stopVisualMonitor();
         this._authKeyboard?.destroy();
@@ -807,7 +830,7 @@ export default class Gts9uFingerprintOverlay extends Extension {
             });
     }
 
-    _startPanelPoll() {
+    _startPanelPoll(immediate = false) {
         if (this._panelPollId)
             return;
 
@@ -815,14 +838,17 @@ export default class Gts9uFingerprintOverlay extends Extension {
         // Actual panel state alone controls the circle and compensation.
         // Physical contact arrives through Goodix, which suppresses ordinary
         // touch events in the sensor region: no Shell click is required.
-        this._panelPollId = GLib.timeout_add(
-            GLib.PRIORITY_DEFAULT, 50, () => {
-                this._syncAuthKeyboard();
-                this._pulseAvailability();
-                this._refreshPanelFod();
-                this._syncVisualState();
-                return GLib.SOURCE_CONTINUE;
-            });
+        const tick = () => {
+            this._syncAuthKeyboard();
+            this._pulseAvailability();
+            this._refreshPanelFod();
+            this._syncVisualState();
+            return GLib.SOURCE_CONTINUE;
+        };
+        this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, tick);
+        // Display just turned on: pulse now, not 50 ms later.
+        if (immediate)
+            tick();
     }
 
     _syncVisualState() {
