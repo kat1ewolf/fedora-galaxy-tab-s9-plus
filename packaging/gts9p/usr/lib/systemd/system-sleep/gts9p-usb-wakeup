@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# A key press on a USB keyboard wakes the tablet.  The USB controller is a
+# wake source (wakeup-source in the device tree), but a wakeup-enabled
+# controller stays powered through the sleep, so it is enabled only for a
+# sleep with a keyboard attached: the keyboard (usbhid enables keyboards
+# itself; set again here) and every hub on its way to the controller.  Mice
+# and other devices are left as they are, so a moved mouse does not wake
+# the tablet.  With no keyboard the controller powers down as before.
+CONTROLLER=/sys/bus/platform/devices/a600000.usb
+
+[ -e "$CONTROLLER/power/wakeup" ] || exit 0
+
+keyboards() {
+	# USB interfaces of class HID (03), boot keyboard protocol (01)
+	for intf in /sys/bus/usb/devices/*:*; do
+		[ "$(cat "$intf/bInterfaceClass" 2>/dev/null)" = 03 ] || continue
+		[ "$(cat "$intf/bInterfaceProtocol" 2>/dev/null)" = 01 ] || continue
+		readlink -f "$intf/.."
+	done | sort -u
+}
+
+case "$1" in
+	pre)
+		state=disabled
+		for dev in $(keyboards); do
+			state=enabled
+			# the keyboard and its hubs, up to the root hub
+			while [ -e "$dev/power/wakeup" ]; do
+				echo enabled > "$dev/power/wakeup" 2>/dev/null
+				dev=$(readlink -f "$dev/..")
+			done
+		done
+		for dev in "$CONTROLLER" "$CONTROLLER"/xhci-hcd.*; do
+			[ -e "$dev/power/wakeup" ] && echo $state > "$dev/power/wakeup" 2>/dev/null
+		done
+		;;
+esac
+exit 0

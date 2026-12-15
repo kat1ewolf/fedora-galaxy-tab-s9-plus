@@ -5,10 +5,12 @@
 Fedora's Plymouth theme (bgrt) draws the firmware's logo, which UEFI PCs
 hand over in the ACPI BGRT table; this tablet has none, so the theme falls
 back to bgrt-fallback.png, which gts9p-device links to the file written
-here (Plymouth's own state directory, which its SELinux domain reads).  Samsung's bootloader (abl) carries its boot screen images in an
-LZMA-compressed section; the "Galaxy" wordmark it shows at power-on is the
-520x144 white-on-black JPEG.  Read-only: nothing is written to the
-partition, and the trademark is never shipped, only read from the device.
+here (Plymouth's own state directory, which its SELinux domain reads).
+Samsung's bootloader (abl) carries its boot screen images in an
+LZMA-compressed section: the "SAMSUNG" (704x112) and "Galaxy" (520x144)
+white-on-black wordmarks, which it draws centred with a 48 px gap.  They
+are stacked the same way here.  Read-only: nothing is written to the
+partition, and the trademarks are never shipped, only read from the device.
 
     gts9p-boot-logo [ABL-IMAGE [OUTPUT]]
 """
@@ -21,7 +23,9 @@ ABL = "/dev/disk/by-partlabel/abl"
 OUTPUT = "/var/lib/plymouth/gts9p-boot-logo.png"
 # EFI_FIRMWARE_FILE_SYSTEM GUID-defined section: LZMA (Tiano custom decompress)
 LZMA_GUID = bytes.fromhex("98584eee143959429d6edc7bd79403cf")
-LOGO_SIZE = (520, 144)
+SAMSUNG_SIZE = (704, 112)
+GALAXY_SIZE = (520, 144)
+GAP = 48
 
 
 def sections(data):
@@ -62,11 +66,11 @@ def jpegs(blob):
             pos += 2 + length
 
 
-def to_png(jpeg, output):
-    """White logo, its brightness as opacity (the screen background shows)."""
+def decode(jpeg):
+    """(width, height, luminance bytes) of a JPEG."""
     import gi
     gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import GdkPixbuf, GLib
+    from gi.repository import GdkPixbuf
 
     loader = GdkPixbuf.PixbufLoader.new_with_type("jpeg")
     loader.write(jpeg)
@@ -75,14 +79,34 @@ def to_png(jpeg, output):
     width, height = image.get_width(), image.get_height()
     stride, channels = image.get_rowstride(), image.get_n_channels()
     pixels = image.get_pixels()
-    rgba = bytearray(width * height * 4)
+    lum = bytearray(width * height)
     for y in range(height):
-        row = y * stride
         for x in range(width):
-            p = row + x * channels
-            out = (y * width + x) * 4
-            rgba[out:out + 3] = b"\xff\xff\xff"
-            rgba[out + 3] = max(pixels[p], pixels[p + 1], pixels[p + 2])
+            p = y * stride + x * channels
+            lum[y * width + x] = max(pixels[p], pixels[p + 1], pixels[p + 2])
+    return width, height, lum
+
+
+def compose(parts, output):
+    """The wordmarks stacked and centred, white, their brightness as opacity
+    (the screen background shows through)."""
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, GLib
+
+    images = [decode(jpeg) for jpeg in parts]
+    width = max(w for w, _, _ in images)
+    height = sum(h for _, h, _ in images) + GAP * (len(images) - 1)
+    rgba = bytearray(width * height * 4)
+    for i in range(0, len(rgba), 4):
+        rgba[i:i + 3] = b"\xff\xff\xff"
+    top = 0
+    for w, h, lum in images:
+        left = (width - w) // 2
+        for y in range(h):
+            out = ((top + y) * width + left) * 4 + 3
+            rgba[out:out + 4 * w:4] = lum[y * w:(y + 1) * w]
+        top += h + GAP
     logo = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(rgba)),
                                           GdkPixbuf.Colorspace.RGB, True, 8,
                                           width, height, width * 4)
@@ -96,15 +120,18 @@ def main():
     output = sys.argv[2] if len(sys.argv) > 2 else OUTPUT
     with open(source, "rb") as handle:
         data = handle.read()
+    found = {}
     for blob in sections(data):
         for width, height, jpeg in jpegs(blob):
-            if (width, height) == LOGO_SIZE:
-                os.makedirs(os.path.dirname(output), exist_ok=True)
-                to_png(jpeg, output)
-                print(f"boot logo written to {output}")
-                return 0
-    print("gts9p-boot-logo: no Galaxy logo found in the bootloader", file=sys.stderr)
-    return 1
+            found.setdefault((width, height), jpeg)   # the first of each size
+    if GALAXY_SIZE not in found:
+        print("gts9p-boot-logo: no Galaxy logo found in the bootloader", file=sys.stderr)
+        return 1
+    parts = [found[size] for size in (SAMSUNG_SIZE, GALAXY_SIZE) if size in found]
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+    compose(parts, output)
+    print(f"boot logo written to {output}")
+    return 0
 
 
 if __name__ == "__main__":

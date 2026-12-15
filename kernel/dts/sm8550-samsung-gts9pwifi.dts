@@ -1917,6 +1917,12 @@
 };
 
 &usb_1 {
+	/*
+	 * A key press on a USB keyboard can wake the tablet.  Wakeup is
+	 * enabled per sleep by gts9p-usb-wakeup only while a keyboard is
+	 * attached: with it, the controller stays powered through the sleep.
+	 */
+	wakeup-source;
 	status = "okay";
 };
 
