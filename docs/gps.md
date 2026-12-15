@@ -90,7 +90,36 @@ while it serves storage and files the same way.  Candidates: the stale
 provides that the modem waits for (time, SSCTL, servreg notifications);
 or the software-options file read differently.
 
-Next: the same service list on One UI (a static `qrtr-lookup`, built from
+### Tried on Linux after the comparison (kernels 858-861)
+
+- Deleting `mcfg.tmp` before the modem starts: no change.
+- **IPA** (the modem's IP accelerator; One UI enables it, `qcom,ipa-hw-ver
+  0x18`, and the modem's data side waits for the host's IPA handshake).
+  Enabled in the DTS with `QCOM_IPA=y`; `ipa_fws` (in the modem partition)
+  copied next to the modem firmware.  The built-in driver probes at 0.2 s,
+  before the root filesystem: a diagnostic rmtfs drop-in on the tablet binds
+  it again just before the modem starts.
+  - `qcom,gsi-loader = "self"` (as the SM8550 HDK/QRD): TrustZone refuses
+    the image, `qcom_scm_pas_init_image(15)` returns -22, with the
+    `ipa_fw_mem` carveout and with `ipa_gsi_mem` (the region One UI's node
+    names).  The image is a valid split MDT (hash segment found,
+    relocatable, fits both carveouts) and IPA is powered at the time.
+  - `"skip"`: "GSI has not been enabled": the boot chain does not load it.
+  - `"modem"`: IPA sees the modem start and run, but the modem never raises
+    `ipa-setup-ready`: it does not load it either.
+  So Linux must load `ipa_fws` itself, and One UI's way of doing it
+  (`/vendor/etc/init/ipa_fws.rc` writes `1` to `/dev/ipa` at early-boot;
+  its node has `pas-ids = <0x0f>`, `firmware-names = "ipa_fws"`) differs in
+  a way TrustZone checks.
+- memshare: One UI runs `msm_memshare`, which has a 5 MB on-request client
+  (id 1, the downstream GPS client).  Announcing service 52 on Linux drew
+  no request from the modem at boot; it may only ask once a fix starts.
+- The QRTR tracepoints only show the host's own name-service traffic: the
+  modem resolves its lookups on its side.
+
+Next: One UI's kernel log from boot (`dmesg` as root soon after boot, IPA,
+GSI and PIL lines), to see how and when One UI loads `ipa_fws`.  Then the
+same service list on One UI (a static `qrtr-lookup`, built from
 linux-msm/qrtr 1.1, works on the tablet; run it as root over adb) and
 One UI's location logs (`logcat` LocSvc), to see whether LOC exists there,
 on which node, and what One UI sends the modem first.
