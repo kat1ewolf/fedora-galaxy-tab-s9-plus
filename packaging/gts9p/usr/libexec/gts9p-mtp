@@ -48,4 +48,21 @@ usb_epout_path "$FFS/ep2"
 usb_epint_path "$FFS/ep3"
 usb_max_packet_size 0x200
 CONF
-exec /usr/bin/umtprd -conf "$conf"
+# umtprd stays running when its USB set-up fails (a FunctionFS left over from
+# an earlier daemon): without its endpoints after 10 s, stop it so systemd
+# starts it again on the function gts9p-usb-gadget recreates.
+/usr/bin/umtprd -conf "$conf" &
+pid=$!
+trap 'kill $pid 2>/dev/null' TERM INT
+i=0
+while [ ! -e "$FFS/ep1" ] && kill -0 $pid 2>/dev/null; do
+	sleep 1
+	i=$((i + 1))
+	if [ $i -ge 10 ]; then
+		echo "gts9p-mtp: no USB endpoints after 10 s; restarting" >&2
+		kill $pid
+		wait $pid || true
+		exit 75
+	fi
+done
+wait $pid

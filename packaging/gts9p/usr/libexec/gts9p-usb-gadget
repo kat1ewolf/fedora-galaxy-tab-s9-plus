@@ -73,6 +73,11 @@ def computer_attached():
 
 
 _last_bind_error = None
+_unready_since = {}
+# A function's FunctionFS stays unusable after its daemon died with it set up
+# (the next daemon's descriptor write fails): recreate one that has had no
+# endpoints for this long.
+STALE_SECONDS = 15
 
 
 def udc_name():
@@ -151,14 +156,15 @@ def unbind():
             pass
 
 
-def remove_function(name):
+def remove_function(name, lazy=False):
     unbind()
     link = CONFIG / f"ffs.{name}"
     if link.is_symlink():
         link.unlink()
     mount = FFS / name
     if mounted(mount):
-        subprocess.run(["umount", str(mount)], check=False)
+        # lazy: a stuck daemon may still hold ep0 open
+        subprocess.run(["umount"] + (["-l"] if lazy else []) + [str(mount)], check=False)
     for path in (GADGET / f"functions/ffs.{name}", mount):
         try:
             path.rmdir()
@@ -274,6 +280,31 @@ def apply():
                 log(f"cannot add {name} for {user}: {error}")
                 return
         global _last_bind_error
+        now = time.monotonic()
+        for name in functions:
+            if (FFS / name / "ep1").exists():
+                _unready_since.pop(name, None)
+            elif now - _unready_since.setdefault(name, now) > STALE_SECONDS:
+                log(f"{name}: no endpoints for {STALE_SECONDS} s, recreating its function")
+                _unready_since.pop(name)
+                remove_function(name, lazy=True)
+                try:
+                    add_function(name, functions[name])
+                except (OSError, KeyError, subprocess.CalledProcessError) as error:
+                    log(f"cannot add {name}: {error}")
+        # The session's USB agent asks for one reconnect after the owner allowed
+        # file access: computers read the storage list when the device connects.
+        if "mtp" in functions:
+            try:
+                request = Path(f"/run/user/{pwd.getpwnam(functions['mtp']).pw_uid}/gts9p-mtp/reconnect")
+                if request.exists():
+                    request.unlink()
+                    if read(GADGET / "UDC"):
+                        log("reconnecting for the computer to see the files")
+                        unbind()
+                        time.sleep(0.5)
+            except (OSError, KeyError):
+                pass
         ready = all((FFS / name / "ep1").exists() for name in functions)
         udc = udc_name()
         if ready and udc and not read(GADGET / "UDC") and computer_attached():
