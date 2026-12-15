@@ -3465,3 +3465,14 @@ with modem firmware provisioned read-only from the modem partition;
 cold-boot tested (LOC at 12 s, first fix about 25 s later).  Pending: the
 owner's check in an application and a sleep power comparison.  Details:
 docs/gps.md.
+
+## 2026-12-15: Bluetooth address race (gts9p-device 1.0-870)
+
+One boot after the GPS update came up with Bluetooth off: hci0 kept the
+NVM's null address (unconfigured, BlueZ "Invalid Index").  The address
+helper ran at 4.96 s while hci_qca was still loading the controller's
+firmware (done at 6.09 s); the address it set was lost and it never tried
+again ("the address did not take").  The three boots before applied it after
+1-2 s; not related to GPS.  The helper now sets it up to three times, 10 s
+each (stub-tested: first try, retry, never).  Reboot after installing:
+applied after 1 s, Bluetooth on, GPS's LOC up.
