@@ -2118,10 +2118,11 @@
  * brought up neither its DMS nor its LOC (GNSS) service (docs/gps.md).
  */
 &ipa {
-	qcom,gsi-loader = "self";
-	/* One UI loads ipa_fws (PAS 15) here; TrustZone rejects ipa_fw_mem */
-	memory-region = <&ipa_gsi_mem>;
-	firmware-name = "qcom/sm8550/ipa_fws.mdt";
+	/*
+	 * TrustZone refuses to load ipa_fws (PAS 15) from Linux (-22, in either
+	 * carveout): testing whether it is already running from the boot chain.
+	 */
+	qcom,gsi-loader = "skip";
 	status = "okay";
 };
 
