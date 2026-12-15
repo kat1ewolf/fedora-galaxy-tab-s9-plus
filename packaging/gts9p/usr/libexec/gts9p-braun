@@ -205,7 +205,7 @@ class Session:
 
     def open(self, camera_id):
         self.close()
-        camera = self.server.cameras.get(camera_id)
+        camera = self.server.cameras.get(camera_id) or self.server.rescan().get(camera_id)
         if camera is None:
             self.failed(0, "no camera %s" % camera_id)
             return
@@ -330,15 +330,31 @@ class Session:
 
 class Server:
     def __init__(self):
-        self.cameras = cameras()
+        self.cameras = {}
         self.sessions = set()
         self.streaming = None
-        log("cameras:", ", ".join(c["name"] for c in self.cameras.values()) or "none")
+        # At boot this can start before the owner's WirePlumber lists the
+        # cameras (they came about a minute late, measured): look again every
+        # 5 s for two minutes, and whenever a client asks while none are known.
+        self.scans = 0
+        self.rescan()
+        GLib.timeout_add_seconds(5, self.boot_scan)
         info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
         Gio.bus_own_name(Gio.BusType.SYSTEM, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
                          lambda bus, name: bus.register_object(
                              BUS_PATH, info, self.method_call, self.get_property, None),
                          None, lambda *a: log("cannot own %s on the system bus" % BUS_NAME))
+
+    def rescan(self):
+        found = cameras()
+        if set(found) != set(self.cameras):
+            log("cameras:", ", ".join(c["name"] for c in found.values()) or "none")
+        self.cameras = found
+        return found
+
+    def boot_scan(self):
+        self.scans += 1
+        return not self.rescan() and self.scans < 24
 
     def take(self, session):
         if self.streaming not in (None, session):
@@ -353,7 +369,7 @@ class Server:
 
     def get_property(self, bus, sender, path, iface, name):
         if not self.cameras:
-            self.cameras = cameras()
+            self.rescan()
         return GLib.Variant("aa{sv}", [
             {"id": GLib.Variant("s", cid), "name": GLib.Variant("s", c["name"]),
              "facing": GLib.Variant("s", c["facing"]),
