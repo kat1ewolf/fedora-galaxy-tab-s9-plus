@@ -62,6 +62,34 @@ does, once it can serve the modem's storage (below).
   and no DMS (2)**, also after 9 minutes; `qmicli -d qrtr://0` cannot create
   a LOC or DMS client.
 
+### Compared with One UI (2026-12-15, logcat over adb)
+
+- One UI's GNSS HAL (`android.hardware.gnss-aidl-service-qti`, "GNSS
+  Deployment: QGNSS", i.e. the default QTI GNSS in the modem) opens its QMI
+  LOC client about 2.6 s after it starts, and the modem answers
+  (`QMI_LOC_REGISTER_MASTER_CLIENT_REQ_V02`,
+  `QMI_LOC_SET_GNSS_CONSTELL_REPORT_CONFIG_V02`, ...).  A Samsung QMI
+  service, `qmi_secgps`, is found as well.  So on One UI the modem's LOC
+  service is up within seconds; on Linux it never appears.
+- `vendor.rmt_storage` registers the same four partitions as rmtfs
+  (modemst1 0x4a, modemst2 0x4b, fsc 0xff, fsg 0x58) and the modem opens
+  and reads them about 2 s after boot.
+- `tftp_server`: the modem asks for exactly the same files in the same
+  order as on Linux (server_check.txt, ota_firewall/ruleset,
+  `modem_pr/so/895_0_0.mbn` read 7 times in pieces with tsize/rsize/seek,
+  the missing rf_static and `.dig` files, `mcfg.tmp` 5 times).  Fedora's
+  tqftpserv implements blksize, timeoutms, tsize, rsize, wsize and seek;
+  it ignores only `unlink` (the modem deleting `mcfg.tmp` after reading it).
+- Saved: `work/android-gnss-logcat.txt` (not in the repository).
+- `qrtr-lookup` cannot run on One UI as is: SELinux denies the QRTR socket
+  to the root shell (enforcing).
+
+Still unexplained: why the modem on Linux brings up neither LOC nor DMS
+while it serves storage and files the same way.  Candidates: the stale
+`mcfg.tmp` kept because `unlink` is ignored; a host-side QMI service One UI
+provides that the modem waits for (time, SSCTL, servreg notifications);
+or the software-options file read differently.
+
 Next: the same service list on One UI (a static `qrtr-lookup`, built from
 linux-msm/qrtr 1.1, works on the tablet; run it as root over adb) and
 One UI's location logs (`logcat` LocSvc), to see whether LOC exists there,
