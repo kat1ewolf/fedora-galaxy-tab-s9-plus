@@ -38,6 +38,9 @@ Requires:       gts9p-fingerprint
 # Gts9uPresented, for the fingerprint overlay extension
 Requires:       gts9p-presented-bridge
 Requires:       dconf
+# gts9p-boot-logo: the bootloader's logo to a PNG
+Requires:       python3-gobject-base
+Requires:       gdk-pixbuf2
 # The SELinux module for the confined daemons above (fprintd, iio-sensor-proxy)
 Requires:       gts9p-selinux
 # The camera stack (packages/libcamera, pipewire-plugin-libcamera,
@@ -116,12 +119,18 @@ fi
 %posttrans
 # GDM's vendor keyfiles (/etc/dconf/db/gdm.d).
 dconf update >/dev/null 2>&1 || :
+# The boot splash logo, read from this tablet's own bootloader (Plymouth's
+# bgrt-fallback.png links to it).  Not in an image build: no abl there, the
+# service does it at the first boot.
+[ -e %{_sharedstatedir}/plymouth/gts9p-boot-logo.png ] || [ ! -e /dev/disk/by-partlabel/abl ] ||
+	%{_libexecdir}/gts9p-boot-logo >/dev/null 2>&1 || :
 
 %files -f %{_builddir}/gts9p-device.files
 %dir %{_sharedstatedir}/gts9p-device
 %ghost %{_sharedstatedir}/gts9p-device/preset-applied-system
 %ghost %{_sharedstatedir}/gts9p-device/preset-applied-user
 %ghost %{_sharedstatedir}/gts9p-device/authselect-fingerprint
+%ghost %{_sharedstatedir}/plymouth/gts9p-boot-logo.png
 
 %changelog
 * Tue Dec 01 2026 Galaxy Tab S9+ port - 1.0

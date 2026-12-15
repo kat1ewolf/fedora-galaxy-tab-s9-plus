@@ -1,0 +1,111 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""The boot splash's logo, taken from this tablet's own bootloader.
+
+Fedora's Plymouth theme (bgrt) draws the firmware's logo, which UEFI PCs
+hand over in the ACPI BGRT table; this tablet has none, so the theme falls
+back to bgrt-fallback.png, which gts9p-device links to the file written
+here (Plymouth's own state directory, which its SELinux domain reads).  Samsung's bootloader (abl) carries its boot screen images in an
+LZMA-compressed section; the "Galaxy" wordmark it shows at power-on is the
+520x144 white-on-black JPEG.  Read-only: nothing is written to the
+partition, and the trademark is never shipped, only read from the device.
+
+    gts9p-boot-logo [ABL-IMAGE [OUTPUT]]
+"""
+import lzma
+import os
+import struct
+import sys
+
+ABL = "/dev/disk/by-partlabel/abl"
+OUTPUT = "/var/lib/plymouth/gts9p-boot-logo.png"
+# EFI_FIRMWARE_FILE_SYSTEM GUID-defined section: LZMA (Tiano custom decompress)
+LZMA_GUID = bytes.fromhex("98584eee143959429d6edc7bd79403cf")
+LOGO_SIZE = (520, 144)
+
+
+def sections(data):
+    """Decompressed contents of every LZMA GUID-defined section."""
+    start = 0
+    while (pos := data.find(LZMA_GUID, start)) >= 0:
+        start = pos + 1
+        header = pos - 4
+        if header < 0 or data[header + 3] != 0x02:
+            continue
+        size = int.from_bytes(data[header:header + 3], "little")
+        offset = struct.unpack_from("<H", data, pos + 16)[0]
+        try:
+            yield lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(
+                data[header + offset:header + size])
+        except lzma.LZMAError:
+            continue
+
+
+def jpegs(blob):
+    """(width, height, bytes) of each JPEG, found by walking its markers."""
+    start = 0
+    while (begin := blob.find(b"\xff\xd8\xff", start)) >= 0:
+        start = begin + 2
+        pos, size = begin + 2, None
+        while pos + 4 <= len(blob) and blob[pos] == 0xFF:
+            marker = blob[pos + 1]
+            length = struct.unpack_from(">H", blob, pos + 2)[0]
+            if marker in (0xC0, 0xC1, 0xC2):
+                height, width = struct.unpack_from(">HH", blob, pos + 5)
+                size = (width, height)
+            if marker == 0xDA:   # entropy-coded data runs to the EOI marker
+                end = blob.find(b"\xff\xd9", pos + 2 + length)
+                if end > 0 and size:
+                    yield size[0], size[1], blob[begin:end + 2]
+                    start = end + 2
+                break
+            pos += 2 + length
+
+
+def to_png(jpeg, output):
+    """White logo, its brightness as opacity (the screen background shows)."""
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, GLib
+
+    loader = GdkPixbuf.PixbufLoader.new_with_type("jpeg")
+    loader.write(jpeg)
+    loader.close()
+    image = loader.get_pixbuf()
+    width, height = image.get_width(), image.get_height()
+    stride, channels = image.get_rowstride(), image.get_n_channels()
+    pixels = image.get_pixels()
+    rgba = bytearray(width * height * 4)
+    for y in range(height):
+        row = y * stride
+        for x in range(width):
+            p = row + x * channels
+            out = (y * width + x) * 4
+            rgba[out:out + 3] = b"\xff\xff\xff"
+            rgba[out + 3] = max(pixels[p], pixels[p + 1], pixels[p + 2])
+    logo = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(rgba)),
+                                          GdkPixbuf.Colorspace.RGB, True, 8,
+                                          width, height, width * 4)
+    temporary = output + ".tmp"
+    logo.savev(temporary, "png", [], [])
+    os.replace(temporary, output)
+
+
+def main():
+    source = sys.argv[1] if len(sys.argv) > 1 else ABL
+    output = sys.argv[2] if len(sys.argv) > 2 else OUTPUT
+    with open(source, "rb") as handle:
+        data = handle.read()
+    for blob in sections(data):
+        for width, height, jpeg in jpegs(blob):
+            if (width, height) == LOGO_SIZE:
+                os.makedirs(os.path.dirname(output), exist_ok=True)
+                to_png(jpeg, output)
+                print(f"boot logo written to {output}")
+                return 0
+    print("gts9p-boot-logo: no Galaxy logo found in the bootloader", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

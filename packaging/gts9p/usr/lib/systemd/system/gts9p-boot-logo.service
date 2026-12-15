@@ -1,0 +1,14 @@
+[Unit]
+Description=Boot splash logo from the tablet's bootloader
+Documentation=file:///usr/libexec/gts9p-boot-logo
+# Once: the package's posttrans writes it on the tablet; this covers images
+# built elsewhere (no abl to read at install time).
+ConditionPathExists=!/var/lib/plymouth/gts9p-boot-logo.png
+ConditionPathExists=/dev/disk/by-partlabel/abl
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9p-boot-logo
+
+[Install]
+WantedBy=multi-user.target
