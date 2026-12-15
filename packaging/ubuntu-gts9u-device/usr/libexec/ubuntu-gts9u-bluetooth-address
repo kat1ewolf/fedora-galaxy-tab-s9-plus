@@ -115,19 +115,29 @@ if ! btmgmt_ config | grep -q '^hci0:'; then
 	exit 0
 fi
 
-btmgmt_ --index 0 public-addr "$address" >/dev/null
-
 # Setting the address makes the controller re-initialise, so the change is not
 # visible immediately: a single read one second later still reported the old
 # address while the controller was in fact already coming up correctly.  Poll
 # instead of guessing a delay, and judge by what the hardware reports rather
 # than by btmgmt's exit code.
+#
+# Set it again if it does not take: when this runs while the kernel is still
+# loading the controller's firmware (hci_qca's setup, about a second), the
+# address is lost and the controller stays unconfigured (2026-12-15, one boot
+# in four).  Each attempt waits 10 s.
 i=0
-while [ "$i" -lt 15 ]; do
-	now=$(current_address)
-	[ "$now" = "$address" ] && break
-	sleep 1
-	i=$((i + 1))
+attempt=1
+while [ "$attempt" -le 3 ]; do
+	btmgmt_ --index 0 public-addr "$address" >/dev/null
+	j=0
+	while [ "$j" -lt 10 ]; do
+		[ "$(current_address)" = "$address" ] && break 2
+		sleep 1
+		j=$((j + 1))
+		i=$((i + 1))
+	done
+	log "attempt $attempt: the address did not take yet"
+	attempt=$((attempt + 1))
 done
 
 now=$(current_address)
