@@ -40,7 +40,8 @@ gts9p-wlan-samsung-dump.
 
 Nothing is ever written to the source partitions: ext4 is read through
 mount -o ro,noload, vfat ro, the vendor partition through a read-only loop
-device over its extent of super.
+device over its extent of super (a read-only device-mapper linear device
+when One UI split it into several extents).
 
     gts9p-firmware-provision [--sensor-registry | --modem] [--root DIR] [--check] [--force]
 

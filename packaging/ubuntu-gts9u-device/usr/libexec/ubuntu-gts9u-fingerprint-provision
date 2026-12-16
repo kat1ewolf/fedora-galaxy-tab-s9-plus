@@ -11,11 +11,16 @@ carries all of it.  This helper reads it from the tablet itself, read-only:
   the `apnhlos` firmware partition (vfat), exactly what One UI loads from
   `/vendor/firmware_mnt/image`;
 - this unit's EL721 factory calibration from `sec_efs` (ext4, mounted
-  `ro,noload`; it is never written; `efs` is tried as a fallback);
+  `ro,noload`; it is never written; `efs` is tried as a fallback), and its
+  optical blob `egoptbds.dat` from the same place or, where One UI keeps it
+  only in Android's /data, from a copy imported into
+  /var/lib/ubuntu-gts9u/fingerprint-import;
 - the SPU daemons and the Android libraries they link against from the
   `vendor`, `system` and `system_ext` logical partitions inside `super`
-  (read-only loop mounts resolved from the LP metadata; nothing in `super`
-  is modified), including the Bionic linker from the `com.android.runtime`
+  (read-only loop mounts resolved from the LP metadata, or a read-only
+  device-mapper `linear` device when a partition is split into several
+  extents; nothing in `super` is modified), including the Bionic linker from
+  the `com.android.runtime`
   APEX and the VNDK 33 `libcrypto`, `libdmabufheap` and `libion` from the
   `com.android.vndk.v33` APEX, which is where the validated hand-assembled
   runtime took them from;
@@ -87,6 +92,15 @@ EFS_CALIBRATION_PATTERNS = (EFS_CALIBRATION,
                             'biometrics/**/egis_calibration*.bin',
                             'biometrics/**/*calibration_data*.bin')
 EFS_OPTICAL_PATTERNS = (EFS_OPTICAL, 'biometrics/**/egoptbds*.dat')
+# One UI 6.1.1 on an SM-X810 keeps the optical blob only in Android's
+# /data/vendor/biometrics/meta, which Linux cannot read (file-based
+# encryption).  A copy taken from there with root goes here.  It is this
+# unit's own data, so it comes before the packaged fallback, which is the
+# development unit's.
+IMPORTED_FIRMWARE = Path('/var/lib/ubuntu-gts9u/fingerprint-import')
+IMPORTED_OPTICAL_PATTERNS = ('egoptbds.dat',)
+# Where `dmsetup create` publishes a multi-extent logical partition.
+DEV_MAPPER = Path('/dev/mapper')
 
 # Runtime files, relative to the runtime root, and where Android keeps them.
 # The bootstrap Bionic copies exist on every Android 10+ system image for
@@ -267,6 +281,29 @@ class Mount:
         self.image = image      # a filesystem image file (an APEX payload)
         self.target = None
         self.loop = None
+        self.dm = None
+
+    def _assemble(self, device):
+        """Map a logical partition that `super` holds in several extents as
+        one read-only device-mapper `linear` device, as Android itself does."""
+        _kind, ranges, name = self.extent
+        # Named after the mount root: gts9p-firmware-provision loads these
+        # helpers with its own, so neither removes the other's mapping as stale.
+        dm_name = '%s-%s' % (MOUNT_ROOT.name, name)
+        table = dm_linear_table(os.path.realpath(device), ranges, name)
+        try:
+            subprocess.run(['dmsetup', 'remove', dm_name], capture_output=True)
+            run(['dmsetup', 'create', '--readonly', dm_name], input=table)
+        except (OSError, subprocess.CalledProcessError) as error:
+            detail = getattr(error, 'stderr', None) or str(error)
+            raise ProvisionError('cannot map %s read-only: %s' % (name, detail.strip()))
+        self.dm = dm_name
+        node = DEV_MAPPER / dm_name
+        for _ in range(50):
+            if node.exists():
+                return str(node)
+            time.sleep(0.1)
+        raise ProvisionError('%s did not appear' % node)
 
     def __enter__(self):
         if self.image:
@@ -279,7 +316,18 @@ class Mount:
             source = str(device)
             target = MOUNT_ROOT / (self.label if not self.extent else self.extent[2])
         target.mkdir(parents=True, exist_ok=True)
-        if self.extent or self.image:
+        if self.extent and self.extent[0] == 'dm':
+            try:
+                source = self._assemble(source)
+                fstype = detect_filesystem(source)
+            except (ProvisionError, OSError):
+                self._detach()
+                raise
+            if fstype == 'erofs':
+                subprocess.run(['modprobe', 'erofs'], capture_output=True)
+            self.fstype = fstype
+            self.options = 'ro,noload' if fstype == 'ext4' else 'ro'
+        elif self.extent or self.image:
             argv = ['losetup', '--read-only', '--find', '--show']
             if self.extent:
                 offset, length, _name = self.extent
@@ -304,6 +352,12 @@ class Mount:
         return target
 
     def _detach(self):
+        if self.dm:
+            result = subprocess.run(['dmsetup', 'remove', '--retry', self.dm],
+                                    capture_output=True, text=True)
+            if result.returncode:
+                log('warning: %s is still mapped: %s' % (self.dm, result.stderr.strip()))
+            self.dm = None
         if self.loop:
             subprocess.run(['losetup', '--detach', self.loop], capture_output=True)
             self.loop = None
@@ -328,11 +382,33 @@ def super_extent(name):
         blob = handle.read(LP_RESERVED + 2 * LP_GEOMETRY_SIZE + 2 * 65536)
     partitions = parse_lp_metadata(blob)
     found, ranges = select_logical(partitions, name)
+    if not ranges:
+        raise ProvisionError('%s has no extents' % found)
     if len(ranges) != 1:
-        raise ProvisionError('%s spans %d extents; refusing to assemble it'
-                             % (found, len(ranges)))
+        # One UI can leave its partitions in several pieces (seen on an
+        # SM-X810 on One UI 6.1.1: vendor 3, system 7, system_ext 3).  A loop device covers one byte range only.
+        log('%s spans %d extents; mapping them as one read-only device'
+            % (found, len(ranges)))
+        return 'dm', list(ranges), found
     offset, length = ranges[0]
     return offset, length, found
+
+
+def dm_linear_table(device, ranges, name):
+    """The device-mapper table that lays `ranges` of `device` end to end.
+
+    Each line is `start length linear device offset`, in 512-byte sectors.
+    LP extents are counted in 512-byte sectors too, so anything unaligned
+    means the metadata was misread."""
+    lines = []
+    start = 0
+    for offset, length in ranges:
+        if offset % LP_SECTOR or length % LP_SECTOR or length <= 0:
+            raise ProvisionError('%s has an extent that is not whole sectors' % name)
+        lines.append('%d %d linear %s %d' % (start, length // LP_SECTOR, device,
+                                             offset // LP_SECTOR))
+        start += length // LP_SECTOR
+    return ''.join(line + '\n' for line in lines)
 
 
 # --- validation -------------------------------------------------------------
@@ -457,9 +533,20 @@ def collect_firmware(stage, report):
         raise ProvisionError('neither %s has %s; this unit cannot be calibrated from itself'
                              % (' nor '.join(EFS_PARTITIONS), EFS_CALIBRATION))
     if not (firmware / 'egoptbds.dat').exists():
+        imported = imported_optical()
+        if imported is not None:
+            copy_into(imported, firmware / 'egoptbds.dat', 0o600)
+            check_size(firmware / 'egoptbds.dat', OPTICAL_MAX, 'egoptbds.dat')
+            report['sources']['egoptbds.dat'] = {
+                'from': 'imported:' + str(imported),
+                'sha256': sha256(firmware / 'egoptbds.dat')}
+    if not (firmware / 'egoptbds.dat').exists():
         packaged = PACKAGED_FIRMWARE / 'egoptbds.dat'
         if not packaged.is_file():
-            raise ProvisionError('no optical blob (egoptbds.dat) in EFS or in the packaged firmware')
+            raise ProvisionError(
+                'no optical blob (egoptbds.dat) in EFS, in %s or in the packaged firmware; '
+                'One UI keeps it in /data/vendor/biometrics/meta: copy it from there '
+                '(Android with root) into %s' % (IMPORTED_FIRMWARE, IMPORTED_FIRMWARE))
         copy_into(packaged, firmware / 'egoptbds.dat', 0o600)
         check_size(firmware / 'egoptbds.dat', OPTICAL_MAX, 'egoptbds.dat')
         report['sources']['egoptbds.dat'] = {'from': 'package:' + str(packaged),
@@ -467,6 +554,14 @@ def collect_firmware(stage, report):
                                              'warning': 'not from this unit; One UI keeps it under '
                                                         '/data/vendor/biometrics/meta'}
         report['warnings'].append('egoptbds.dat taken from the packaged firmware, not from this unit')
+
+
+def imported_optical():
+    """This unit's `egoptbds.dat` copied out of One UI, or None.
+
+    The same checks as for EFS: a regular file, not a symlink, within the
+    driver's size limit."""
+    return efs_candidate(IMPORTED_FIRMWARE, IMPORTED_OPTICAL_PATTERNS, OPTICAL_MAX)
 
 
 def efs_candidate(root, patterns, limit):
@@ -642,6 +737,20 @@ def current_state():
     return state
 
 
+def optical_import_pending(state):
+    """An imported egoptbds.dat that the installed firmware does not use yet.
+
+    A blob from EFS stays: EFS comes first, so comparing it with the import
+    would provision again on every boot."""
+    imported = imported_optical()
+    if imported is None:
+        return False
+    recorded = (state.get('provenance') or {}).get('sources', {}).get('egoptbds.dat', {})
+    if recorded.get('from', '').split(':', 1)[0] in EFS_PARTITIONS:
+        return False
+    return recorded.get('sha256') != sha256(imported)
+
+
 def ta_changed_in_apnhlos(state):
     """A One UI update replaces the TAs; compare the small first segments."""
     recorded = (state.get('provenance') or {}).get('sources', {})
@@ -688,7 +797,8 @@ def provision(force=False, want_runtime=True):
         log('no EL721 platform device; nothing to provision')
         return 0
     state = current_state()
-    need_firmware = force or not state['firmware'] or ta_changed_in_apnhlos(state)
+    need_firmware = (force or not state['firmware'] or ta_changed_in_apnhlos(state)
+                     or optical_import_pending(state))
     need_runtime = want_runtime and (force or not state['runtime_complete'])
     ensure_nvm_dirs()
     try:
@@ -766,6 +876,9 @@ def check():
         if packaged.is_file():
             lines.append('  packaged and local calibration %s'
                          % ('MATCH (this is the development unit)' if sha256(packaged) == sha256(local) else 'differ'))
+    imported = imported_optical()
+    lines.append('  imported egoptbds.dat (%s): %s'
+                 % (IMPORTED_FIRMWARE, short(sha256(imported)) if imported else 'absent'))
     provenance = state['provenance'] or {}
     if provenance:
         lines.append('  provisioned on %s from %s' % (provenance.get('time'), provenance.get('android_build', 'unknown build')))
