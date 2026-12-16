@@ -3559,3 +3559,47 @@ once, wake: the fingerprint unlocks). Sleep on the charger (9 V PD, about
 2.96 A into the battery, Droidloom running): 15 cycles of 60 s, 15/15; a
 90-minute charging sleep from 87 % (owner-finished): fine. The shutdown is
 not reproduced; listed in README's known issues.
+
+## 2026-12-16: Wi-Fi connected while asleep, step 1 (kernels 881-882); adbd offline after reconnect
+
+WoW suspend (`ath11k.wow_suspend`), measured with RTC sleeps:
+
+- Interface down before sleep (as on 12-13), no WoWLAN triggers: 10/10,
+  firmware kept running (no firmware boot at resume), full AOSD each sleep.
+- Interface kept up (sleep hook skipped), NetworkManager
+  `wifi.wake-on-wlan disconnect,magic`: NetworkManager keeps wlp1s0 activated
+  into sleep. At every wake the AP deauthenticates the tablet (reason 7,
+  class 3 frame from a non-associated station): the association is lost
+  during sleep. Then NetworkManager's wake handling takes the device
+  unmanaged and reconnects anyway.
+- A magic packet 30 s into a 120 s sleep did not wake the tablet; at the RTC
+  wake: MHI in M3, "SYS ERROR Detect", RDDM, recovery failed, Wi-Fi dead
+  until reboot. Reproduces 12-13's crash.
+- WAKE# (GPIO 96, PDC 109; One UI's `wake-gpio`) was requested by nothing.
+  Kernel 881: `pcie-qcom-wake-irq.patch`, a dedicated wakeup IRQ, off until
+  the controller's power/wakeup is enabled. It woke the tablet once at the
+  start of a sleep, but the magic packet still crashed the firmware without
+  asserting it.
+- Kernel 882: `pcie_qcom.keep_votes_in_suspend` (off) keeps the PCIe
+  interconnect/OPP votes through sleep: CXSD 0 in sleep, and the magic packet
+  no longer crashes the firmware, but it still does not wake the host: the
+  root port's PME interrupt (wake enabled) counted 0 and WAKE# did not fire.
+  The AP still dropped the tablet (reason 7).
+- ath11k configures a "WAKE" MSI user for the firmware but never requests
+  it: upstream relies on the laptop platform for the host wake.
+
+Reading so far: with the link idle in L1ss and XO stopped, the firmware
+cannot reach the host (crash); with the votes kept it survives but its wake
+indication goes nowhere. Android (cnss2 + msm PCIe) appears to take the
+link down (L2) in system suspend with the firmware running and wake the host
+through WAKE#; to be checked in Qualcomm's msm PCIe and cnss2 sources before
+choosing between that and the WAKE MSI. Tablet restored to defaults (both
+switches off, wakeups disabled, hook and connection as packaged).
+
+adbd offline after a reconnect: the UsbFfs monitor thread's StopWorker()
+waits for pthread_kill(worker, 0) to return ESRCH, which glibc does not for
+an exited, unjoined thread; after any gadget rebind (unplug, MTP added, the
+reconnect after Allow) the monitor slept forever, the connection was never
+destroyed and adbd never reopened ep0 (thread stacks: monitor in nanosleep,
+open and main threads on futexes). Patch `gts9u-adbd-stopworker-glibc.patch`
+(gts9p-adbd 2.gts9p); build pending (needs root on the build host).
