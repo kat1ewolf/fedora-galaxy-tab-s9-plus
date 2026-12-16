@@ -29,7 +29,7 @@ android-platform-tools_34.0.5-12build1.debian.tar.xz b6e320190108117bb801432fd00
 pool=$mirror/pool/universe/a/$src_name
 # Its own package name, so the version only has to say which source and
 # which revision of packaging/adbd it is.  Raise gts9uN when that changes.
-package_version=${GTS9U_ADBD_VERSION:-$src_version+gts9u1}
+package_version=${GTS9U_ADBD_VERSION:-$src_version+gts9u2}
 # adbd's runtime libraries that the S9+ base rootfs lacks (archive adbd's
 # Depends, less what the base already has).
 runtime_packages='android-libbase android-libcutils android-liblog android-libboringssl libprotobuf32t64'

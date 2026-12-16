@@ -13,7 +13,7 @@
 
 Name:           gts9p-adbd
 Version:        %{adbd_version}
-Release:        1.gts9p%{?dist}
+Release:        2.gts9p%{?dist}
 Summary:        Android Debug Bridge daemon for the Galaxy Tab S9+ port
 License:        Apache-2.0 AND BSD-3-Clause AND ISC AND OpenSSL
 ExclusiveArch:  aarch64
@@ -60,5 +60,10 @@ install -m 0644 root/usr/share/doc/gts9u-adbd/gts9u-adbd-auth-socket-and-keys.pa
 %{_docdir}/gts9u-adbd/
 
 %changelog
+* Wed Dec 16 2026 Galaxy Tab S9+ port - 34.0.5-2.gts9p
+- adbd no longer stays offline after a reconnect: StopWorker waited for
+  pthread_kill() to return ESRCH, which glibc does not for an exited,
+  unjoined thread.
+
 * Thu Dec 03 2026 Galaxy Tab S9+ port - 34.0.5-1.gts9p
 - adbd for Fedora, with its Ubuntu runtime libraries bundled.

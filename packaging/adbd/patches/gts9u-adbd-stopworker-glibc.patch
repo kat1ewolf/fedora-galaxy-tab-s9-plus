@@ -1,0 +1,54 @@
+Description: adbd: end StopWorker when the worker has exited (glibc)
+ glibc's pthread_kill() returns 0 for a thread that has exited but is not
+ joined yet, so StopWorker() looped forever after a USB gadget rebind: the
+ UsbFfs connection was never destroyed and adbd stayed offline until it was
+ restarted.  The worker marks its own exit and StopWorker waits for that.
+Author: Galaxy Tab S9+ port
+---
+--- a/packages/modules/adb/daemon/usb.cpp	2026-12-16 10:45:07.786436053 -0800
++++ b/packages/modules/adb/daemon/usb.cpp	2026-12-16 10:45:07.803301768 -0800
+@@ -402,7 +402,13 @@
+     void StartWorker() {
+         CHECK(!worker_started_);
+         worker_started_ = true;
++        worker_exited_ = false;
+         worker_thread_ = std::thread([this]() {
++            // Marks the worker's exit on every return path for StopWorker.
++            struct ExitMark {
++                std::atomic<bool>& exited;
++                ~ExitMark() { exited = true; }
++            } exit_mark{worker_exited_};
+             adb_thread_setname("UsbFfs-worker");
+             LOG(INFO) << "UsbFfs-worker thread spawned";
+ 
+@@ -445,12 +451,18 @@
+ 
+             std::this_thread::sleep_for(100ms);
+ 
++            // glibc's pthread_kill() returns 0, not ESRCH, for a thread that has
++            // exited but is not joined yet, so the loop never ended there: the
++            // monitor slept forever, the connection was never destroyed and adbd
++            // stayed offline after the gadget was rebound.  Wait for the
++            // worker's own exit mark instead.
++            if (worker_exited_) {
++                break;
++            }
+             rc = pthread_kill(worker_thread_handle, 0);
+-            if (rc == 0) {
+-                continue;
+-            } else if (rc == ESRCH) {
++            if (rc == ESRCH) {
+                 break;
+-            } else {
++            } else if (rc != 0) {
+                 LOG(ERROR) << "failed to send interruption signal to worker: " << strerror(rc);
+             }
+         }
+@@ -708,6 +720,7 @@
+     std::thread monitor_thread_;
+ 
+     bool worker_started_;
++    std::atomic<bool> worker_exited_ = false;
+     std::thread worker_thread_;
+ 
+     std::atomic<bool> stopped_;
