@@ -236,6 +236,8 @@ apply_unless 'qcom_pcie_setup_wake' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-wake-irq.patch
 apply_unless 'keep_votes_in_suspend' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-keep-votes-in-suspend.patch
+apply_unless 'l23_endpoints_only' \
+	drivers/pci/controller/dwc/pcie-designware.h pcie-dwc-l23-endpoints-only.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
