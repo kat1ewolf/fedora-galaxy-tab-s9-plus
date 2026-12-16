@@ -3527,3 +3527,29 @@ vibration was missing.
   on the owner's tablet.
 - Still to check by the owner: the camera light/usage after closing the app,
   vibration felt in an Android app, the new size and the setting.
+
+## 2026-12-15: fingerprint lost after wake-then-sleep (fprintd 1:1.94.5-6.gts9p2); a shutdown in sleep
+
+Fingerprint: after a power-key wake the lock screen armed EL721 verify;
+1 s later another press put the tablet back to sleep. fprintd suspended the
+device on logind's PrepareForSleep (the EL721 driver has no suspend handler,
+so libfprint cancels the verify and marks the device suspended); the lock
+screen's worker then vanished and fprintd's close failed, "The device is
+still busy": libfprint refuses to close a suspended device. fprintd dropped
+the session with the device still open, so after the wake every Claim
+failed to open it until fprintd exited idle (90 s later). Sources read:
+fprintd 1.94.5 `device.c` (client vanished, Claim), libfprint 1.94.100
+`fp_device_close` / `fpi_device_suspend_complete`. A plain client kill
+during verify, and a verify ended by touch mode off, both closed cleanly.
+Fix (packaging/fprintd/0003): close a device left open over suspend after
+resume, and before opening it for a Claim. Installed; owner's check (wake,
+press power again at once, wake, fingerprint) pending.
+
+Shutdown in sleep at 15:49 (journal ends at "Performing sleep operation
+'suspend'", empty pstore; it stayed off until the owner powered it on):
+first real suspend of that boot, Droidloom running, charging at about
+2.9 A (direct charger) at 38 %. Earlier sleeps today with the modem up were
+fine (3 h, 6.5 min, 1 s). ramoops cannot help here (the bootloader clears
+`sec-pmsg`, 2026-11-25) and lockdown forbids /dev/mem, so the bootloader's
+own reset log is out of reach. Test: 10 RTC sleep/wake cycles on battery
+with Droidloom running: 10/10. Next: the same on the charger.
