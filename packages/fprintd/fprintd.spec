@@ -5,7 +5,7 @@
 Name:		fprintd
 Epoch:		1
 Version:	1.94.5
-Release:	6.gts9p1%{?dist}
+Release:	6.gts9p2%{?dist}
 Summary:	D-Bus service for Fingerprint reader access
 
 License:	GPL-2.0-or-later AND GFDL-1.1-or-later
@@ -14,6 +14,7 @@ Url:		http://www.freedesktop.org/wiki/Software/fprint/fprintd
 # VerifyFingerMatched(s finger_name), to the claiming client only.
 Patch0:		0001-matched-finger-signal.patch
 Patch1:		0002-gdm-password-bypass-fingerprint-fedora.patch
+Patch2:		0003-close-device-left-open-over-suspend.patch
 
 BuildRequires:	meson
 BuildRequires:	gcc
@@ -80,6 +81,10 @@ fi
 %{_mandir}/man8/pam_fprintd.8.gz
 
 %changelog
+* Tue Dec 15 2026 Galaxy Tab S9+ port - 1:1.94.5-6.gts9p2
+- Close a device left open over suspend (lock screen lost the reader after
+  a wake followed by another sleep).
+
 * Wed Dec 02 2026 Galaxy Tab S9+ port - 1:1.94.5-6.gts9p1
 - Fedora's 1.94.5-6 with the matched-finger signal and the gdm-password
   PAM bypass; no -devel (docs) subpackage.

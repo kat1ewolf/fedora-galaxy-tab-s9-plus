@@ -3,4 +3,4 @@
 # The patches live in packaging/fprintd.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-cp "$repo"/packaging/fprintd/{0001-matched-finger-signal,0002-gdm-password-bypass-fingerprint-fedora}.patch "${1:?OUTDIR}/"
+cp "$repo"/packaging/fprintd/{0001-matched-finger-signal,0002-gdm-password-bypass-fingerprint-fedora,0003-close-device-left-open-over-suspend}.patch "${1:?OUTDIR}/"

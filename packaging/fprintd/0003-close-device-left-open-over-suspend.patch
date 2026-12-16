@@ -1,0 +1,69 @@
+From: Galaxy Tab S9+ port
+Subject: [PATCH] close a device left open over suspend
+
+When a client vanishes while logind is putting the system to sleep,
+fprintd has already suspended the device, and libfprint refuses to close
+a suspended device (FP_DEVICE_ERROR_BUSY).  fprintd drops the session but
+the device stays open, so every later Claim fails to open it until fprintd
+exits: on the SM-X810 the lock screen lost the fingerprint reader after a
+wake followed at once by another sleep (porting log 2026-12-15).
+
+Close such a device after resume, and before opening it for a Claim.
+
+--- a/src/device.c
++++ b/src/device.c
+@@ -498,9 +498,23 @@
+            gpointer      user_data)
+ {
+   g_autoptr(GTask) task = user_data;
++  g_autoptr(SessionData) session = NULL;
++  FprintDevice *rdev = g_task_get_source_object (task);
++  FprintDevicePrivate *priv = fprint_device_get_instance_private (rdev);
+   GError *error = NULL;
+ 
+   fp_device_resume_finish (FP_DEVICE (source_obj), res, &error);
++
++  /* A close refused while suspended (see fprint_device_claim) left the
++   * device open with no session: close it now that it can be. */
++  session = session_data_get (priv);
++  if (!session && priv->current_action == ACTION_NONE &&
++      fp_device_is_open (FP_DEVICE (source_obj)))
++    {
++      g_message ("Closing the device left open over suspend");
++      fp_device_close (FP_DEVICE (source_obj), NULL, NULL, NULL);
++    }
++
+   if (error)
+     g_task_return_error (task, error);
+   else
+@@ -993,7 +1007,8 @@
+       g_clear_pointer (&session, session_data_unref);
+       session = session_data_get (priv);
+       if (session && !fp_device_close_sync (priv->dev, NULL, &error))
+-        g_critical ("Error closing device after disconnect: %s", error->message);
++        g_message ("Could not close the device after disconnect (%s); it is closed "
++                   "after resume or by the next claim", error->message);
+ 
+       session_data_set_new (priv, NULL, NULL);
+     }
+@@ -1108,6 +1123,20 @@
+       return TRUE;
+     }
+ 
++  /* A device left open by an earlier session would make the open below
++   * fail: libfprint refuses to close a device suspended for sleep, so a
++   * client that vanished while the system was going to sleep leaves it open
++   * with no session.  Close it first. */
++  if (fp_device_is_open (priv->dev) &&
++      !fp_device_close_sync (priv->dev, NULL, &error))
++    {
++      g_dbus_method_invocation_return_error (invocation, FPRINT_ERROR,
++                                             FPRINT_ERROR_INTERNAL,
++                                             "The device is still open from an earlier session: %s",
++                                             error->message);
++      return TRUE;
++    }
++
+   user = g_object_steal_qdata (G_OBJECT (invocation), quark_auth_user);
+   g_assert (user);
+   g_assert (g_str_equal (username, "") || g_str_equal (user, username));
