@@ -198,8 +198,23 @@ installation.
   other skips the tuning.
 - **Gyroscope:** read by the sensor stack but not passed on to applications.
 - **GNOME Camera** sometimes freezes on the last frame; close and reopen it.
-- **Fingerprint on other units** is unconfirmed: if it fails on yours,
-  please open an issue.
+- **Fingerprint on other units:** One UI may keep the tablet's own optical
+  calibration (`egoptbds.dat`) only in Android's encrypted data, where
+  Fedora cannot read it; provisioning then logs "no optical blob". Copy it
+  once from One UI with root (Magisk, with Shell allowed under Superuser)
+  and a computer:
+
+  ```sh
+  adb exec-out su -c 'cat /data/vendor/biometrics/meta/egoptbds.dat' > egoptbds.dat
+  ```
+
+  then copy the file to Fedora, run this and reboot:
+
+  ```sh
+  sudo install -D -m 0600 egoptbds.dat /var/lib/ubuntu-gts9u/fingerprint-import/egoptbds.dat
+  ```
+
+  If it fails in another way, please open an issue.
 - There are a lot of other issues as this is heavily WIP, so I'll list them
   here as they come up.
 
