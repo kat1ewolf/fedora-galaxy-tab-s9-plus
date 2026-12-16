@@ -3603,3 +3603,25 @@ reconnect after Allow) the monitor slept forever, the connection was never
 destroyed and adbd never reopened ep0 (thread stacks: monitor in nanosleep,
 open and main threads on futexes). Patch `gts9u-adbd-stopworker-glibc.patch`
 (gts9p-adbd 2.gts9p); build pending (needs root on the build host).
+
+Wi-Fi in sleep, step 2 (kernel 885, `pcie_qcom.l23_in_suspend`, off by
+default). Android: cnss2 (LineageOS sm8550 mirror of Qualcomm's source)
+suspends the link with MSM_PCIE_DRV_SUSPEND when DRV is connected and
+rejects system suspend without it on DRV platforms; without DRV it puts the
+WLAN in D3hot and MSM_PCIE_SUSPEND takes the link to L2/L3 (PME_Turn_Off,
+L23 ready, PERST# asserted, PHY, clocks and supplies off) with the firmware
+running, and the endpoint's WAKE# brings it back (MSM_PCIE_EVENT_WAKEUP).
+Mainline's dw_pcie_suspend_noirq implements the same L2/L3 entry but never
+took it: pci_host_common_d3cold_possible() also requires the root port to
+be in D3hot. With the switch the endpoints alone decide.
+
+Test (WoW suspend, WAKE# wakeup enabled, Wi-Fi left up with WoWLAN
+disconnect+magic): "link in L2/L3 for system sleep, endpoint kept powered";
+the tablet woke within about a second through WAKE# (before the magic
+packet), the link trained again, MHI resumed, no firmware crash, Wi-Fi
+reassociated. Three more 60 s sleeps: the first two woke at once the same
+way; the third ended in a hard reset with no log (journal stops before its
+sleep). So the wake path works, but WAKE# fires right after L2 entry every
+time, and the sequence is not safe yet. Switches off, hook and connection
+restored. adbd fix (gts9p-adbd 2.gts9p): three gadget rebinds from the
+tablet side all reconnected and re-authorised within ~0.2 s.
