@@ -232,6 +232,8 @@ apply_unless 'wow_suspend' \
 	drivers/net/wireless/ath/ath11k/core.c ath11k-wow-suspend-switch.patch
 apply_unless 'background_resume' \
 	drivers/net/wireless/ath/ath11k/core.c ath11k-background-resume.patch
+apply_unless 'qcom_pcie_setup_wake' \
+	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-wake-irq.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \

@@ -1,0 +1,58 @@
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -27,6 +27,7 @@
+ #include <linux/pci-pwrctrl.h>
+ #include <linux/pm_opp.h>
+ #include <linux/pm_runtime.h>
++#include <linux/pm_wakeirq.h>
+ #include <linux/platform_device.h>
+ #include <linux/phy/pcie.h>
+ #include <linux/phy/phy.h>
+@@ -2017,6 +2018,38 @@
+ 	return 0;
+ }
+ 
++/*
++ * WAKE#: an endpoint kept powered through system sleep (ath11k WoW suspend)
++ * asserts it to have the host resume the link.  Nothing requested it, so a
++ * wake event left the endpoint waiting until its firmware crashed (MHI stuck
++ * in M3, RDDM).  Make it a wakeup interrupt of the controller, off until
++ * enabled through the controller's power/wakeup in sysfs (under test).
++ */
++static void qcom_pcie_setup_wake(struct qcom_pcie *pcie)
++{
++	struct device *dev = pcie->pci->dev;
++	struct gpio_desc *wake;
++	int irq, ret;
++
++	wake = devm_gpiod_get_optional(dev, "wake", GPIOD_IN);
++	if (IS_ERR_OR_NULL(wake))
++		return;
++
++	irq = gpiod_to_irq(wake);
++	if (irq < 0)
++		return;
++
++	irq_set_irq_type(irq, IRQ_TYPE_EDGE_FALLING);
++	ret = dev_pm_set_dedicated_wake_irq(dev, irq);
++	if (ret) {
++		dev_warn(dev, "cannot use WAKE# as a wakeup interrupt: %d\n", ret);
++		return;
++	}
++
++	device_set_wakeup_capable(dev, true);
++	dev_info(dev, "WAKE# on IRQ %d (system wakeup off until enabled)\n", irq);
++}
++
+ static int qcom_pcie_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_pcie_perst *perst, *tmp_perst;
+@@ -2177,6 +2210,8 @@
+ 	if (pcie->mhi)
+ 		qcom_pcie_init_debugfs(pcie);
+ 
++	qcom_pcie_setup_wake(pcie);
++
+ 	return 0;
+ 
+ err_phy_exit:
