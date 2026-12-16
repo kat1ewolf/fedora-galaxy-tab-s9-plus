@@ -186,6 +186,11 @@ installation.
 - **Battery while asleep:** suspend works, but the tablet uses about ten
   times more power asleep than Android does ([sleep.md](docs/sleep.md)).
 - **Keyboard cover:** supported by the driver but untested; reports welcome.
+- **Rare shutdown in sleep:** once (2026-12-15) the tablet switched itself
+  off while asleep on a charger and had to be powered on again. It has not
+  happened again in 25 test sleeps on battery and on the charger or in a
+  90-minute charging sleep, and no log survives it, so the cause is not
+  known yet ([porting log](docs/porting-log.md)).
 - **Charging:** about 15 W with most chargers; PPS "super fast" charging
   only partly works.
 - **Speakers:** GNOME lists the raw speakers as "Built-in speakers (4x

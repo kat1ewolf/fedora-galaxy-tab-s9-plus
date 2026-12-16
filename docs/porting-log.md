@@ -3553,3 +3553,9 @@ fine (3 h, 6.5 min, 1 s). ramoops cannot help here (the bootloader clears
 `sec-pmsg`, 2026-11-25) and lockdown forbids /dev/mem, so the bootloader's
 own reset log is out of reach. Test: 10 RTC sleep/wake cycles on battery
 with Droidloom running: 10/10. Next: the same on the charger.
+
+Follow-up (2026-12-16): fprintd 1:1.94.5-6.gts9p2 owner-tested (wake, sleep at
+once, wake: the fingerprint unlocks). Sleep on the charger (9 V PD, about
+2.96 A into the battery, Droidloom running): 15 cycles of 60 s, 15/15; a
+90-minute charging sleep from 87 % (owner-finished): fine. The shutdown is
+not reproduced; listed in README's known issues.
