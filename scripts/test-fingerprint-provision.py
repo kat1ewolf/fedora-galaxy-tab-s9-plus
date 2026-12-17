@@ -345,5 +345,51 @@ class ImportedOpticalBlob(unittest.TestCase):
         self.assertFalse(MODULE['optical_import_pending'](self.state('package:x', 'other')))
 
 
+class RuntimeCompleteness(unittest.TestCase):
+    """spdaemon's copy of spss_utils' firmware_name only exists once the
+    secure service has loaded spss_utils, after provisioning.  A runtime
+    without it is complete; otherwise every boot reads `super` again."""
+
+    def installed(self, missing=()):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        state = Path(directory.name)
+        runtime = state / 'runtime'
+        for name in MODULE['RUNTIME_FILES']:
+            if name in missing:
+                continue
+            (runtime / name).parent.mkdir(parents=True, exist_ok=True)
+            (runtime / name).write_bytes(name.encode())
+        manifest = state / 'runtime.sha256'
+        saved = {name: GLOBALS[name] for name in
+                 ('RUNTIME', 'MANIFEST', 'FIRMWARE', 'PROVENANCE')}
+        self.addCleanup(lambda: GLOBALS.update(saved))
+        GLOBALS.update(RUNTIME=runtime, MANIFEST=manifest,
+                       FIRMWARE=state / 'firmware', PROVENANCE=state / 'provenance.json')
+        MODULE['write_manifest'](runtime, manifest)
+        return runtime
+
+    def test_a_full_runtime_is_complete(self):
+        self.installed()
+        self.assertTrue(MODULE['current_state']()['runtime_complete'])
+
+    def test_no_spdaemon_cwd_file_yet_is_still_complete(self):
+        self.installed(missing=(MODULE['SPDAEMON_CWD_FILE'],))
+        self.assertTrue(MODULE['current_state']()['runtime_complete'],
+                        'a fresh unit would provision its runtime again at every boot')
+
+    def test_a_missing_daemon_is_not_complete(self):
+        self.installed(missing=('bin/spdaemon',))
+        self.assertFalse(MODULE['current_state']()['runtime_complete'])
+
+    def test_a_file_missing_from_the_manifest_is_not_complete(self):
+        runtime = self.installed()
+        GLOBALS['MANIFEST'].write_text(''.join(
+            line + '\n' for line in GLOBALS['MANIFEST'].read_text().splitlines()
+            if not line.endswith('  bin/spdaemon')))
+        self.assertTrue((runtime / 'bin/spdaemon').is_file())
+        self.assertFalse(MODULE['current_state']()['runtime_complete'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

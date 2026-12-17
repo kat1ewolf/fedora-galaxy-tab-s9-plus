@@ -144,6 +144,13 @@ PORT_LIBS = ('lib64/liblog_capture.so', 'lib64/libvmmem.so', 'lib64/libhardware_
 SHIM = 'lib64/liblog_capture.so'
 SPDAEMON_CWD_FILE = 'spdaemon-cwd/sys/devices/platform/soc/soc:qcom,spss_utils/firmware_name'
 RUNTIME_FILES = tuple(VENDOR_FILES) + tuple(SYSTEM_FILES) + PORT_LIBS + (SPDAEMON_CWD_FILE,)
+# What provisioning itself has to supply.  spdaemon's copy of spss_utils'
+# firmware_name is the exception: the attribute only exists once spss_utils
+# is loaded, which the secure service does after provisioning, and that
+# service then stages the file itself.  Requiring it here made every unit but
+# the X910 development one provision the runtime again at every boot,
+# reading `super` each time.
+REQUIRED_RUNTIME_FILES = tuple(name for name in RUNTIME_FILES if name != SPDAEMON_CWD_FILE)
 
 # Android logical-partition (liblp) metadata, as laid out in `super`.
 LP_RESERVED = 4096
@@ -688,9 +695,9 @@ def collect_runtime(stage, report):
             report['sources'][SPDAEMON_CWD_FILE] = {'from': str(candidate)}
             break
     else:
-        report['warnings'].append('spss_utils firmware_name is not readable yet (module not loaded); '
-                                  'spdaemon will read it after the first secure startup')
-        report['runtime_complete'] = False
+        # The usual case at boot (REQUIRED_RUNTIME_FILES), not a gap.
+        log('spss_utils firmware_name is not readable yet (module not loaded); '
+            'the secure service stages it after loading spss_utils')
 
 
 def write_manifest(runtime, manifest):
@@ -727,8 +734,8 @@ def current_state():
         'runtime_complete': False, 'provenance': None}
     if state['runtime']:
         present = {line.split()[1] for line in MANIFEST.read_text().splitlines() if line.strip()}
-        state['runtime_complete'] = set(RUNTIME_FILES) <= present and all(
-            (RUNTIME / name).is_file() for name in RUNTIME_FILES)
+        state['runtime_complete'] = set(REQUIRED_RUNTIME_FILES) <= present and all(
+            (RUNTIME / name).is_file() for name in REQUIRED_RUNTIME_FILES)
     if PROVENANCE.is_file():
         try:
             state['provenance'] = json.loads(PROVENANCE.read_text())
