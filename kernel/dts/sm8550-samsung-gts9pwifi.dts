@@ -2141,6 +2141,31 @@
 };
 
 /*
+ * CDSP (compute DSP with the HTP, the "NPU").  Samsung's signed firmware
+ * (cdsp.mdt + cdsp_dtb.mdt) in the same carveouts as One UI and the X910
+ * (cdsp 0x9c900000, 32 MiB; dtb 0x9e900000, 512 KiB).  The other properties
+ * are what the X910's runtime bootstrap (kernel/drivers/gts9u_cdsp.c) adds;
+ * that module is not in this kernel and lockdown loads only signed modules,
+ * so the node is enabled here instead.  Not started at boot:
+ *   echo start > /sys/class/remoteproc/remoteprocN/state   (name "cdsp")
+ * boots it and creates /dev/fastrpc-cdsp.  Nothing on Fedora uses it yet.
+ */
+&remoteproc_cdsp {
+	firmware-name = "qcom/sm8550/cdsp.mdt",
+			"qcom/sm8550/cdsp_dtb.mdt";
+	qcom,no-auto-boot;
+	qcom,early-glink;
+	qcom,handover-delay-ms = <1000>;
+	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			qcom,early-tx-intent = <40>;
+		};
+	};
+};
+
+/*
  * Speaker I2C bus drive strength.  The four CS35L45 amplifiers sit on the QUPv3
  * I2C master hub SE6 (998000.i2c, Samsung's I2C18) which this board runs at
  * 1 MHz, i.e. Fast-Mode Plus.  Mainline's generic hub_i2c6_data_clk state asks
