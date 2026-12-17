@@ -16,6 +16,8 @@ BuildRequires:  systemd-rpm-macros
 Requires:       systemd
 Requires:       util-linux
 Requires:       e2fsprogs
+# dmsetup: logical partitions that One UI split over several extents of super
+Requires:       device-mapper
 Requires:       alsa-ucm
 Requires:       colord
 Requires:       qrtr

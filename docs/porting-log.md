@@ -3625,3 +3625,39 @@ sleep). So the wake path works, but WAKE# fires right after L2 entry every
 time, and the sequence is not safe yet. Switches off, hook and connection
 restored. adbd fix (gts9p-adbd 2.gts9p): three gadget rebinds from the
 tablet side all reconnected and re-authorised within ~0.2 s.
+
+## 2026-12-16: fingerprint on a second SM-X810 (One UI 6.1.1)
+
+A second SM-X810 (issue #1): One UI 6.1.1, bootloader X810XXU5BXKC, 256 GB,
+installed with the split and Fedora ZIPs beside Android. The reader was
+found, but provisioning failed in two places, one after the other:
+
+- "no optical blob (egoptbds.dat) in EFS or in the packaged firmware".
+  `sec_efs` holds `biometrics/meta/egis_calibration_data.bin` (identical to
+  One UI's `/data/vendor/biometrics/meta/calib.dat`) but no `egoptbds.dat`;
+  One UI keeps that one only in `/data/vendor/biometrics/meta/egoptbds.dat`
+  (1,204,124 bytes), behind Android's file-based encryption.
+- "vendor spans 3 extents; refusing to assemble it". LP metadata of this
+  unit's `super`: vendor 3 extents, system 7, system_ext 3.
+
+Fix: provisioning maps a multi-extent logical partition as a read-only
+device-mapper linear device (`dmsetup create --readonly`, extents in LP
+order, removed on exit; gts9p-device now requires device-mapper), and
+takes `egoptbds.dat` from `/var/lib/ubuntu-gts9u/fingerprint-import/` after
+EFS and before the packaged copy; a new import replaces a blob that did not
+come from EFS at the next boot. Host tests:
+`scripts/test-fingerprint-provision.py`, 25 tests, also as root in a Linux
+container.
+
+On the tablet: a one-off build of the same fix, with the blob copied from
+One UI with root, provisioned both halves; after a reboot the owner enrolled
+and unlocks with the fingerprint. The final script was then run as root with
+its state redirected to a directory under /run and the packaged blob hidden:
+it mapped the three partitions through device-mapper, took the imported
+blob, left no device-mapper or loop device behind, and produced firmware
+(29 files) and runtime (23 files) byte-identical to the working ones. Its
+`runtime.sha256` has one more line, the spdaemon-cwd `firmware_name`: the
+first run had none because spss_utils was not loaded yet, and the secure
+service filled it in later. The installed package's provisioning still
+failed at the next boot when it re-read `super` (3 extents); the reader was
+not affected.

@@ -349,6 +349,19 @@ ruled-out list). The points below are the short version.
 - The owner's presses landed about 2.5 cm short of the predicted centre in
   y, but enrolment and unlock work with the on-screen target, so the
   prediction rule was kept.
+- One UI can split `vendor`, `system` and `system_ext` over several extents
+  of `super` (a second SM-X810 on One UI 6.1.1: 3, 7 and 3). Provisioning
+  maps the extents in order as one read-only device-mapper linear device
+  (`dmsetup create --readonly`, named after the mount root) and removes it
+  afterwards; a single extent still goes through a read-only loop device.
+  `gts9p-firmware-provision` reads `vendor` through the same helpers.
+- `egoptbds.dat`, the optical calibration, belongs to one unit. That One UI
+  keeps it only in `/data/vendor/biometrics/meta`, which Fedora cannot read
+  (Android's file-based encryption). Provisioning takes it from EFS, then
+  from a copy the owner imported into
+  `/var/lib/ubuntu-gts9u/fingerprint-import/`, then from the packaged
+  firmware. A new import replaces a blob that did not come from EFS at the
+  next boot.
 
 ### Galaxy Companion
 
