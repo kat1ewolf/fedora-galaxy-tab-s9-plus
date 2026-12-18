@@ -3652,3 +3652,14 @@ desktop. Evidence: `work/logs/sensors-fail-20261218-1037.txt`.
   not met yet at 21 s (it is checked before /dev/tee0 appears; on a normal
   boot rmtfs pulls it later). Needs an ordering on the tee device instead of
   a condition.
+
+Fixed (gts9p-charger 1.0-892, gts9p-gnss 1.0-893): the charger target also
+starts gts9p-sensor-registry-provision, ubuntu-gts9u-sensor-registry and
+hexagonrpcd-adsp-sensorspd; rmtfs and gts9p-minkgw have
+IgnoreOnIsolate=yes; gts9p-minkgw waits for dev-tee0.device (udev rule
+70-gts9p-tee.rules) instead of a one-off ConditionPathExists. Two test
+charger boots (/etc/gts9p/charger-test-next-boot, continuing to the desktop
+on its own): sensorspd up at 6.9 s under the charging screen, "SSC ready
+after attempt 1" after the switch, SensorProxy HasAccelerometer true; the
+first test still lost the gateway (pulled in by rmtfs only), the second
+kept rmtfs, the modem, the gateway and LOC (16) through the switch.
