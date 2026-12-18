@@ -3,7 +3,10 @@ Description=MINK gateway from the modem to QTEE (GNSS)
 Documentation=file:///usr/share/doc/gts9p-gnss/gps.md
 # The modem's location task reaches QTEE through QRTR service 5013 before it
 # offers its location service; One UI's ssgtzd does this job there.
-ConditionPathExists=/dev/tee0
+# /dev/tee0 (qcomtee) can appear after this is first considered (a charger
+# boot skipped the gateway on a one-off condition check): wait for it.
+Requires=dev-tee0.device
+After=dev-tee0.device
 Before=rmtfs.service
 
 [Service]

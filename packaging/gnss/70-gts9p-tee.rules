@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# /dev/tee0 (the kernel's qcomtee driver) as a systemd device, so
+# gts9p-minkgw can wait for it (After=dev-tee0.device).
+SUBSYSTEM=="tee", KERNEL=="tee0", TAG+="systemd"

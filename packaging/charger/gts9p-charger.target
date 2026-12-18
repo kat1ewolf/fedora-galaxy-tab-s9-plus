@@ -7,4 +7,9 @@ Wants=gts9p-charger.service
 # Without the audio DSP booted the tablet resets by itself about 90 s into
 # a boot (seen twice in charger mode, 2026-12-04; not with these two).
 Wants=ubuntu-gts9u-adsp-boot.service pd-mapper.service
+# The ADSP also runs the sensor hub (SSC), whose sensor PD reads its registry
+# through hexagonrpcd.  Left without it for the minutes a charging screen
+# lasts, the SSC never came up after the switch to the desktop (2026-12-18).
+# These are enabled for the desktop too, so they keep running through it.
+Wants=gts9p-sensor-registry-provision.service ubuntu-gts9u-sensor-registry.service hexagonrpcd-adsp-sensorspd.service
 AllowIsolate=yes

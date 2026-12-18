@@ -63,6 +63,7 @@ install -Dm0644 rmtfs.service.d/gts9p-gnss.conf %{buildroot}%{_unitdir}/rmtfs.se
 install -Dm0644 org.dmail.conf %{buildroot}%{_datadir}/dbus-1/system.d/org.dmail.conf
 install -Dm0644 org.dmail.service %{buildroot}%{_datadir}/dbus-1/system-services/org.dmail.service
 install -Dm0644 gts9p-gnss.sysusers %{buildroot}%{_sysusersdir}/gts9p-gnss.conf
+install -Dm0644 70-gts9p-tee.rules %{buildroot}%{_udevrulesdir}/70-gts9p-tee.rules
 install -Dm0644 80-gts9p-gnss.preset %{buildroot}%{_presetdir}/80-gts9p-gnss.preset
 install -Dm0644 90-gts9p-gnss.conf %{buildroot}%{_sysconfdir}/geoclue/conf.d/90-gts9p-gnss.conf
 install -Dm0644 %{SOURCE1} %{buildroot}%{_docdir}/%{name}/gps.md
@@ -90,12 +91,16 @@ install -Dm0644 ../quic-teec-%{teec_commit}/LICENSE.txt %{buildroot}%{_licensedi
 %dir %{_unitdir}/rmtfs.service.d
 %{_unitdir}/rmtfs.service.d/gts9p-gnss.conf
 %{_presetdir}/80-gts9p-gnss.preset
+%{_udevrulesdir}/70-gts9p-tee.rules
 %{_datadir}/dbus-1/system.d/org.dmail.conf
 %{_datadir}/dbus-1/system-services/org.dmail.service
 %{_sysusersdir}/gts9p-gnss.conf
 %config(noreplace) %{_sysconfdir}/geoclue/conf.d/90-gts9p-gnss.conf
 
 %changelog
+* Fri Dec 18 2026 Galaxy Tab S9+ port - 1.0
+- Keep rmtfs through the switch from the charging screen; wait for /dev/tee0.
+
 * Tue Dec 15 2026 Galaxy Tab S9+ port - 1.0
 - GPS: modem firmware, the MINK gateway to QTEE and NMEA for GeoClue.
 - org.dmail.Location1 for Droidloom.
