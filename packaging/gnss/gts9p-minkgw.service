@@ -8,6 +8,9 @@ Documentation=file:///usr/share/doc/gts9p-gnss/gps.md
 Requires=dev-tee0.device
 After=dev-tee0.device
 Before=rmtfs.service
+# Pulled in by rmtfs, which survives the switch from the charging screen
+# (systemctl isolate graphical.target); so must the gateway.
+IgnoreOnIsolate=yes
 
 [Service]
 ExecStart=/usr/libexec/gts9p-minkgw
