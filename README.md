@@ -18,10 +18,10 @@ like any Fedora system.
 | Desktop                                                           |      ✅ | GNOME 51, Wayland, GDM and the first-run setup                                              |
 | GPU                                                               |      ✅ | Adreno 740 hardware acceleration (Mesa, Vulkan through Turnip)                              |
 | Touchscreen                                                       |      ✅ | Multitouch                                                                                  |
-| S Pen                                                             |      ✅ | Hover, pressure, tilt, charging, pairng, and air gestures all work                          |
+| S Pen                                                             |      ✅ | Hover, pressure, tilt, charging, pairing, and air gestures all work                         |
 | [Galaxy Companion](https://github.com/kat1ewolf/galaxy-companion) |      ✅ | Device settings and dual boot                                                               |
 | Power and volume buttons                                          |      ✅ | Power, wake and volume                                                                      |
-| Keyboard cover                                                    |      ❓ | Driver support for the S9+ covers (EF-DX810/815/820/825), untested                          |
+| Keyboard cover                                                    |      ✅ | EF-DX810: typing, Fn keys and the lid; the other S9+ covers untested                        |
 | Wi-Fi                                                             |      ✅ | QCA6490, ath11k, with Samsung's MAC address                                                 |
 | Bluetooth                                                         |      ✅ | Pairing, audio and the S Pen                                                                |
 | Speakers                                                          |      ✅ | Tuned, with an equalizer; the amplifiers' protection runs with the tablet's own calibration |
@@ -39,7 +39,7 @@ like any Fedora system.
 | Suspend / resume                                                  |      ✅ | Works as well as it probably will get                                                       |
 | USB host                                                          |      ✅ | Keyboards, mice and storage                                                                 |
 | USB-C DisplayPort                                                 |      ✅ | External displays; audio over DisplayPort untested                                          |
-| microSD                                                           |      ✅ | Works as expected, mounts as a volune                                                       |
+| microSD                                                           |      ✅ | Works as expected, mounts as a volume                                                       |
 | NPU, virtual machines                                             |      ❓ | Untested                                                                                    |
 | GPS                                                               |      ✅ | Works in linux apps and android apps                                                        |
 
@@ -88,6 +88,12 @@ use the same installation ZIP; dual boot first splits the storage.
 
 1. **An unlocked bootloader.** One UI 8 and later remove the *OEM unlocking*
    switch, so unlock while still on One UI 7 or earlier and only then update.
+   The port boots with the One UI 7 and One UI 6.1.1 bootloaders.
+   The *OEM unlocking* switch alone does not unlock it: Download Mode must
+   show `OEM LOCK : OFF (U)`. With `ON (U)` the bootloader is still locked
+   and flashing TWRP fails with `Custom Binary(recovery) Blocked By OEM
+   Lock`; a long press on Volume Up in Download Mode (device unlock mode)
+   unlocks it and erases the tablet.
    With a screen lock set, the Download Mode key combination stops at a teal
    *Reboot Device - D2* screen that never shows up over USB: remove the
    screen lock first.
@@ -109,9 +115,18 @@ use the same installation ZIP; dual boot first splits the storage.
 1. Power off. Hold **Volume Up + Volume Down** and plug in the USB cable;
    press Volume Up to enter Download Mode.
 2. Flash the TWRP tar in the **AP** slot with Odin (auto-reboot off), or
-   `heimdall flash --RECOVERY recovery.img` on Linux.
+   `heimdall flash --RECOVERY recovery.img` on Linux or macOS.
 3. Return to Download Mode and flash `vbmeta-disabled-gts9p.tar` in **AP**
    the same way.
+
+   With Heimdall both fit in one session, using `vbmeta.img` from the tar
+   (`tar -xf vbmeta-disabled-gts9p.tar`):
+   `heimdall flash --RECOVERY TWRP-gts9p-V2.img --VBMETA vbmeta.img --no-reboot`.
+   On macOS, Homebrew's Heimdall cask is disabled, but
+   [grimler's Heimdall](https://git.sr.ht/~grimler/Heimdall) 2.2.2 builds
+   from source on Apple Silicon (`cmake -DDISABLE_FRONTEND=true`, libusb from
+   Homebrew) and runs without sudo. ADB sideload from macOS works for the
+   split and installation ZIPs.
 4. Leave Download Mode with **Volume Down + Power** until the screen goes
    dark, then at once **Volume Up + Power** to start TWRP.
 
@@ -185,7 +200,9 @@ installation.
 
 - **Battery while asleep:** suspend works, but the tablet uses about ten
   times more power asleep than Android does ([sleep.md](docs/sleep.md)).
-- **Keyboard cover:** supported by the driver but untested; reports welcome.
+- **Keyboard cover:** the EF-DX810 works on a second unit (typing, Fn keys,
+  closing the cover). The EF-DX815/820/825 and their touchpads are untested
+  here; reports welcome.
 - **Rare shutdown in sleep:** once (2026-12-15) the tablet switched itself
   off while asleep on a charger and had to be powered on again. It has not
   happened again in 25 test sleeps on battery and on the charger or in a

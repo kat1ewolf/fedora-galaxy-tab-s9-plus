@@ -41,7 +41,8 @@ tar -H ustar -cf twrp-gts9p-V2.tar recovery.img
    USB. Press Volume Up to continue.
 3. Flash `twrp-gts9p-V2.tar` in AP. Then return to Download Mode and flash
    `vbmeta-disabled-gts9p.tar` in AP. Disable auto-reboot in Odin, or use
-   `heimdall flash --RECOVERY recovery.img` / `--VBMETA vbmeta.img` on Linux.
+   `heimdall flash --RECOVERY recovery.img` / `--VBMETA vbmeta.img` on Linux
+   or macOS.
 4. Leave Download Mode with Volume Down + Power until the screen goes dark,
    then immediately Volume Up + Power to land in TWRP.
 
