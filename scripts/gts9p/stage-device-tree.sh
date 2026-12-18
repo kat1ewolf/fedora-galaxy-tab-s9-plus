@@ -12,6 +12,10 @@
 # 180 degrees for the X910 sensor registry the Ubuntu image runs, while
 # Fedora's sensor tree is the S9+'s own (make-firmware-tree.py), for which
 # the X910 matrix is right (owner's rotation test, 2026-12-04).
+#
+# main.lua.d stays out too: it is the Noble (WirePlumber 0.4) copy of the
+# camera rules. Fedora's WirePlumber 0.5 only reads wireplumber.conf.d and
+# warns about the Lua file at every start.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,7 +27,8 @@ tar -C "$repo/packaging/ubuntu-gts9u-device" -c \
 	--exclude=./DEBIAN --exclude=./etc/initramfs-tools --exclude=./usr/share/initramfs-tools \
 	--exclude=./usr/share/gnome-shell/extensions/flashlight@ubuntu-gts9u \
 	--exclude=./usr/libexec/ubuntu-gts9u-enable-flashlight \
-	--exclude=./usr/lib/udev/rules.d/62-gts9p-sensor-mount-matrix.rules . |
+	--exclude=./usr/lib/udev/rules.d/62-gts9p-sensor-mount-matrix.rules \
+	--exclude=./usr/share/wireplumber/main.lua.d . |
 	tar -C "$dest" -x
 tar -C "$repo/packaging/gts9p" -c --exclude=./etc/apt --exclude=./README.md . | tar -C "$dest" -x
 
