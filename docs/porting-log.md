@@ -3625,3 +3625,30 @@ sleep). So the wake path works, but WAKE# fires right after L2 entry every
 time, and the sequence is not safe yet. Switches off, hook and connection
 restored. adbd fix (gts9p-adbd 2.gts9p): three gadget rebinds from the
 tablet side all reconnected and re-authorised within ~0.2 s.
+
+## 2026-12-18: sensors and GPS down after a charger boot (to fix)
+
+Kernel/device 890 (`5400085`). The tablet was switched off overnight
+(clean shutdown 23:03) and powered on by the charger: cmdline
+`lpcharge=1`, default target `gts9p-charger.target`, charging screen at
+22 s (battery 20 %). About 7 minutes later (436 s) the owner started the
+desktop. Evidence: `work/logs/sensors-fail-20261218-1037.txt`.
+
+- Modem/GPS: rmtfs (started by udev at 23.6 s, modem up at 25.4 s) was
+  stopped by the switch to the desktop at 437 s, "stopped remote processor
+  modem", and nothing starts it again. Likely the isolate from the charger
+  target stops it; rmtfs and its gts9p-gnss companions need to survive the
+  switch (IgnoreOnIsolate=, or be started again by the desktop path).
+- Sensors: the ADSP (and the SSC in it) booted at 22 s during the charging
+  screen, but hexagonrpcd-adsp-sensorspd and ubuntu-gts9u-sensor-registry
+  only started after the switch (439 s). The SSC never became ready:
+  ubuntu-gts9u-sensors-resume restarted sensorspd twice, then "SSC did not
+  become ready; rotation will not work this boot"; iio-sensor-proxy found no
+  sensors. On a normal boot the sensor PD's file daemon starts right after
+  the ADSP. Either start the sensor stack in the charger target too, or
+  restart the ADSP (or the sensor PD) when the desktop starts after a
+  charger boot.
+- Also seen: gts9p-minkgw skipped at boot, "ConditionPathExists=/dev/tee0"
+  not met yet at 21 s (it is checked before /dev/tee0 appears; on a normal
+  boot rmtfs pulls it later). Needs an ordering on the tee device instead of
+  a condition.
