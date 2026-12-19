@@ -18,7 +18,7 @@
  };
  
  #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
-@@ -2228,6 +2232,257 @@
+@@ -2228,6 +2232,292 @@
  	return ret;
  }
  
@@ -84,10 +84,8 @@
 +MODULE_PARM_DESC(drv_l1ss_timeout_ms,
 +		 "L1ss sleep timeout given to the ADSP, ms (default: 5, as One UI)");
 +
-+static int qcom_pcie_drv_send(struct qcom_pcie *pcie, u32 cmd, u32 arg)
++static int __qcom_pcie_drv_send(struct device *dev, u32 dev_id, u32 cmd, u32 arg)
 +{
-+	struct device *dev = pcie->pci->dev;
-+	u32 dev_id = pcie->pci->pp.bridge ? pcie->pci->pp.bridge->domain_nr : 0;
 +	struct qcom_pcie_drv_msg msg = {
 +		.hdr = {
 +			.major_ver = cpu_to_le16(1),
@@ -131,6 +129,43 @@
 +	mutex_unlock(&qcom_pcie_drv.lock);
 +	return ret;
 +}
++
++static int qcom_pcie_drv_send(struct qcom_pcie *pcie, u32 cmd, u32 arg)
++{
++	return __qcom_pcie_drv_send(pcie->pci->dev,
++				    pcie->pci->pp.bridge ? pcie->pci->pp.bridge->domain_nr : 0,
++				    cmd, arg);
++}
++
++/* Debug: send one command now (drv_debug_dev, drv_debug_arg), log the answer. */
++static unsigned int drv_debug_dev;
++module_param(drv_debug_dev, uint, 0644);
++static unsigned int drv_debug_arg;
++module_param(drv_debug_arg, uint, 0644);
++
++static int qcom_pcie_drv_debug_set(const char *val, const struct kernel_param *kp)
++{
++	struct rpmsg_device *rpdev;
++	u32 cmd;
++	int ret;
++
++	ret = kstrtou32(val, 0, &cmd);
++	if (ret)
++		return ret;
++	rpdev = READ_ONCE(qcom_pcie_drv.rpdev);
++	if (!rpdev)
++		return -ENODEV;
++	ret = __qcom_pcie_drv_send(&rpdev->dev, drv_debug_dev, cmd, drv_debug_arg);
++	dev_info(&rpdev->dev, "DRV debug: command %#x dev %u arg %u: %d (status %u)\n",
++		 cmd, drv_debug_dev, drv_debug_arg, ret, qcom_pcie_drv.status);
++	return 0;
++}
++
++static const struct kernel_param_ops qcom_pcie_drv_debug_ops = {
++	.set = qcom_pcie_drv_debug_set,
++};
++module_param_cb(drv_debug_cmd, &qcom_pcie_drv_debug_ops, NULL, 0200);
++MODULE_PARM_DESC(drv_debug_cmd, "Debug: send a DRV command to the ADSP now");
 +
 +static int qcom_pcie_drv_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
 +				  void *priv, u32 src)
