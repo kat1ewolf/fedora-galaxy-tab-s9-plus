@@ -3663,3 +3663,40 @@ on its own): sensorspd up at 6.9 s under the charging screen, "SSC ready
 after attempt 1" after the switch, SensorProxy HasAccelerometer true; the
 first test still lost the gateway (pulled in by rmtfs only), the second
 kept rmtfs, the modem, the gateway and LOC (16) through the switch.
+
+## 2026-12-18: Wi-Fi connected while asleep, step 3 (kernels 895-898)
+
+- 895, `pcie-qcom-qactive-override.patch` (Qualcomm's fal10_veto override in
+  PARF_CFG_BITS_3 across the L2/L3 path): the hard resets are gone. WoW off,
+  `l23_in_suspend`: 6/6 sleeps, CXSD on every one (~25 s of each 30 s);
+  WoW on: 4/4 sleeps, no reset, no firmware crash, Wi-Fi back each time.
+- But with WoW on, WAKE# fires 1-2 ms after L2/L3 entry on every sleep.
+  Endpoint wakeup off (so no PME_En) is not a way out: the controller then
+  cuts the endpoint's power under a WoW firmware (MHI "Resuming from non M3
+  state (RESET)", then a kernel oops in mac80211 reconfig, reboot; log in
+  `work/logs/l23-oops-20261218-2008.txt`). WoW and endpoint wakeup must stay
+  together.
+- 896, `pcie-dwc-l23-pme-off.patch` (`pcie_qcom.l23_pme_off`, clears PME_En
+  and PME_Status before L2/L3, as Android leaves it): PMCSR was 0x810b, PME
+  already pending in D3hot; WAKE# still fires.
+- 897, `ath11k-log-wow-wake-reason.patch`: the firmware's reason is
+  **WOW_REASON_PAGE_FAULT (58)** on every sleep, the same with only the magic
+  trigger and while not associated.
+- 898, `ath11k-wow-system-suspend-flag.patch` (`ath11k.wow_enable_flags`,
+  0x20 = WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW from Qualcomm's fw-api; mainline
+  sends 0, which the header defines as runtime PM with DRV): PME no longer
+  pending at entry (PMCSR 0x010b), but the page fault and WAKE# follow as
+  soon as the link is in L2/L3.
+
+Reading: this firmware (WLAN.HSP.1.1-04866.5, the Android build) keeps part
+of itself paged in host memory and needs the link to reach it while in WoW.
+That matches cnss2 rejecting system suspend without DRV on DRV platforms
+("Firmware does not support non-DRV suspend, reject"). The L2/L3 + WAKE#
+route therefore cannot keep Wi-Fi connected through sleep here; the link must
+stay usable (DRV, or the votes kept, which costs CXSD). Tablet restored to
+defaults (switches off, hook and connection as packaged).
+
+NetworkManager (1.58.1, also main): on wake it takes down every wake-on-WLAN
+device on purpose ("Belatedly take down Wake-on-LAN devices") and reconnects,
+which would drop a connection kept through sleep. A small patch (keep an
+activated Wi-Fi device, renew DHCP) is drafted, not applied.
