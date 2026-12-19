@@ -1,0 +1,184 @@
+--- a/drivers/bus/mhi/host/pm.c
++++ b/drivers/bus/mhi/host/pm.c
+@@ -1022,6 +1022,142 @@
+ }
+ EXPORT_SYMBOL_GPL(mhi_pm_resume);
+ 
++/*
++ * Fast suspend/resume, after Qualcomm's MHI (Android): only the host side
++ * goes to M3; the device keeps its M0/M2 state and the link stays up for
++ * DRV.  Nothing is written to the device.
++ */
++int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_chan *itr, *tmp;
++	struct device *dev = &mhi_cntrl->mhi_dev->dev;
++	enum mhi_pm_state new_state;
++	int ret = 0;
++
++	if (mhi_cntrl->pm_state == MHI_PM_DISABLE)
++		return -EINVAL;
++
++	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
++		return -EIO;
++
++	if (atomic_read(&mhi_cntrl->pending_pkts))
++		return -EBUSY;
++
++	/* keep the primary event ring quiet while the state changes */
++	tasklet_disable(&mhi_cntrl->mhi_event->task);
++	write_lock_irq(&mhi_cntrl->pm_lock);
++
++	if (atomic_read(&mhi_cntrl->pending_pkts)) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
++		ret = -EIO;
++		goto out;
++	}
++
++	mhi_cntrl->fast_saved_pm_state = mhi_cntrl->pm_state;
++	mhi_cntrl->fast_saved_dev_state = mhi_cntrl->dev_state;
++
++	/* the device may be in M2 but the host is not allowed to stay there */
++	if (mhi_cntrl->pm_state == MHI_PM_M2) {
++		new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
++		if (new_state != MHI_PM_M0) {
++			ret = -EIO;
++			goto out;
++		}
++	}
++
++	new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3_ENTER);
++	if (new_state == MHI_PM_M3_ENTER)
++		new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M3);
++	if (new_state != MHI_PM_M3) {
++		dev_err(dev, "fast suspend: cannot set PM state M3 from %s\n",
++			to_mhi_pm_state_str(mhi_cntrl->pm_state));
++		ret = -EIO;
++		goto out;
++	}
++	dev_dbg(dev, "fast suspend: host in M3, device left in %s\n",
++		mhi_state_str(mhi_cntrl->fast_saved_dev_state));
++
++out:
++	write_unlock_irq(&mhi_cntrl->pm_lock);
++	tasklet_enable(&mhi_cntrl->mhi_event->task);
++	/* events that arrived meanwhile */
++	mhi_irq_handler(0, mhi_cntrl->mhi_event);
++	if (ret)
++		return ret;
++
++	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
++		mutex_lock(&itr->mutex);
++		if (itr->mhi_dev)
++			mhi_notify(itr->mhi_dev, MHI_CB_LPM_ENTER);
++		mutex_unlock(&itr->mutex);
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_pm_fast_suspend);
++
++int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_chan *itr, *tmp;
++	struct device *dev = &mhi_cntrl->mhi_dev->dev;
++
++	if (mhi_cntrl->pm_state == MHI_PM_DISABLE)
++		return 0;
++
++	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
++		return -EIO;
++
++	if (mhi_cntrl->pm_state != MHI_PM_M3)
++		dev_warn(dev, "fast resume from PM state %s\n",
++			 to_mhi_pm_state_str(mhi_cntrl->pm_state));
++
++	list_for_each_entry_safe(itr, tmp, &mhi_cntrl->lpm_chans, node) {
++		mutex_lock(&itr->mutex);
++		if (itr->mhi_dev)
++			mhi_notify(itr->mhi_dev, MHI_CB_LPM_EXIT);
++		mutex_unlock(&itr->mutex);
++	}
++
++	tasklet_disable(&mhi_cntrl->mhi_event->task);
++	write_lock_irq(&mhi_cntrl->pm_lock);
++
++	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
++		write_unlock_irq(&mhi_cntrl->pm_lock);
++		tasklet_enable(&mhi_cntrl->mhi_event->task);
++		return -EIO;
++	}
++
++	mhi_cntrl->pm_state = mhi_cntrl->fast_saved_pm_state;
++	mhi_cntrl->dev_state = mhi_cntrl->fast_saved_dev_state;
++
++	write_unlock_irq(&mhi_cntrl->pm_lock);
++
++	switch (mhi_cntrl->pm_state) {
++	case MHI_PM_M0:
++		mhi_pm_m0_transition(mhi_cntrl);
++		break;
++	case MHI_PM_M2:
++		read_lock_bh(&mhi_cntrl->pm_lock);
++		mhi_cntrl->wake_get(mhi_cntrl, true);
++		mhi_cntrl->wake_put(mhi_cntrl, true);
++		read_unlock_bh(&mhi_cntrl->pm_lock);
++		break;
++	default:
++		dev_err(dev, "fast resume: unexpected PM state %s\n",
++			to_mhi_pm_state_str(mhi_cntrl->pm_state));
++	}
++
++	tasklet_enable(&mhi_cntrl->mhi_event->task);
++	mhi_irq_handler(0, mhi_cntrl->mhi_event);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_pm_fast_resume);
++
+ int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl)
+ {
+ 	return __mhi_pm_resume(mhi_cntrl, true);
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -429,6 +429,9 @@
+ 	atomic_t dev_wake;
+ 	atomic_t pending_pkts;
+ 	u32 M0, M2, M3;
++	/* Fast suspend (DRV): states the host left, restored at fast resume */
++	u32 fast_saved_pm_state;
++	enum mhi_state fast_saved_dev_state;
+ 	struct list_head transition_list;
+ 	spinlock_t transition_lock;
+ 	spinlock_t wlock;
+@@ -687,6 +690,26 @@
+ int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl);
+ 
+ /**
++ * mhi_pm_fast_suspend - Suspend the host side of MHI only (DRV)
++ * @mhi_cntrl: MHI controller
++ *
++ * The device is not moved to M3: it stays in M0/M2 with the link in L1ss,
++ * which another subsystem (Qualcomm DRV) keeps serviceable while the host
++ * sleeps.  Undo with mhi_pm_fast_resume().
++ *
++ * Return: 0 if the suspend succeeds, a negative error code otherwise
++ */
++int mhi_pm_fast_suspend(struct mhi_controller *mhi_cntrl);
++
++/**
++ * mhi_pm_fast_resume - Resume the host side after mhi_pm_fast_suspend()
++ * @mhi_cntrl: MHI controller
++ *
++ * Return: 0 if the resume succeeds, a negative error code otherwise
++ */
++int mhi_pm_fast_resume(struct mhi_controller *mhi_cntrl);
++
++/**
+  * mhi_download_rddm_image - Download ramdump image from device for
+  *                           debugging purpose.
+  * @mhi_cntrl: MHI controller

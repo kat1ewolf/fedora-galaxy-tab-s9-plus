@@ -1,0 +1,379 @@
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -36,6 +36,8 @@
+ #include <linux/slab.h>
+ #include <linux/types.h>
+ #include <linux/units.h>
++#include <linux/rpmsg.h>
++#include <linux/phy/qcom-qmp-pcie-drv.h>
+ 
+ #include "../../pci.h"
+ #include "../pci-host-common.h"
+@@ -293,6 +295,8 @@
+ 	struct list_head ports;
+ 	struct gpio_desc *reset;
+ 	bool use_pm_opp;
++	bool drv_active;	/* link handed to the ADSP (DRV) for sleep */
++	unsigned int drv_release;
+ };
+ 
+ #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
+@@ -2228,6 +2232,257 @@
+ 	return ret;
+ }
+ 
++/*
++ * Qualcomm DRV: through system sleep the ADSP keeps the link serviceable in
++ * L1ss (its own votes on the PCIe clocks, GDSC and interconnect) while the
++ * host drops its votes, so XO and CX can collapse (CXSD) and the endpoint's
++ * firmware still reaches host memory.  The protocol is the one of
++ * Qualcomm's pci-msm (glink channel "pcie_drv" on the ADSP): a command per
++ * message, acknowledged with the same sequence number.  The endpoint driver
++ * must leave the device in D0 with its firmware running (ath11k_pci
++ * drv_suspend).  The endpoint wakes the host through WAKE#.
++ */
++#define QCOM_PCIE_DRV_CMD_ENABLE		0xc0000000
++#define QCOM_PCIE_DRV_CMD_DISABLE		0xc0000001
++#define QCOM_PCIE_DRV_CMD_ENABLE_L1SS_SLEEP	0xc0000005
++#define QCOM_PCIE_DRV_CMD_DISABLE_L1SS_SLEEP	0xc0000006
++#define QCOM_PCIE_DRV_MSG_ACK			0xa
++#define QCOM_PCIE_DRV_MSG_CMD			0xc
++#define QCOM_PCIE_DRV_TIMEOUT_MS		250
++
++struct qcom_pcie_drv_hdr {
++	__le16 major_ver;
++	__le16 minor_ver;
++	__le16 msg_id;
++	__le16 seq;
++	__le16 reply_seq;
++	__le16 payload_size;
++	__le32 dev_id;
++	u8 reserved[8];
++} __packed;
++
++struct qcom_pcie_drv_msg {
++	struct qcom_pcie_drv_hdr hdr;
++	__le32 dword[4];
++} __packed;
++
++static struct {
++	struct mutex lock;		/* one command at a time */
++	struct rpmsg_device *rpdev;
++	struct completion ack;
++	u16 seq;
++	u16 expect;
++	u32 status;
++} qcom_pcie_drv = {
++	.lock = __MUTEX_INITIALIZER(qcom_pcie_drv.lock),
++	.ack = COMPLETION_INITIALIZER(qcom_pcie_drv.ack),
++};
++
++static bool drv_in_suspend;
++module_param(drv_in_suspend, bool, 0644);
++MODULE_PARM_DESC(drv_in_suspend,
++		 "Hand a link that stays up in system sleep to the ADSP (Qualcomm DRV) (default: off, under test)");
++
++/* bit 0: controller clocks, 1: PHY clocks, 2: PHY supplies, 3: interconnect/OPP */
++static unsigned int drv_release = 0xb;
++module_param(drv_release, uint, 0644);
++MODULE_PARM_DESC(drv_release,
++		 "Host votes dropped under DRV: 1 controller clocks, 2 PHY clocks, 4 PHY supplies, 8 interconnect and OPP (default: 0xb)");
++
++static unsigned int drv_l1ss_timeout_ms = 5;
++module_param(drv_l1ss_timeout_ms, uint, 0644);
++MODULE_PARM_DESC(drv_l1ss_timeout_ms,
++		 "L1ss sleep timeout given to the ADSP, ms (default: 5, as One UI)");
++
++static int qcom_pcie_drv_send(struct qcom_pcie *pcie, u32 cmd, u32 arg)
++{
++	struct device *dev = pcie->pci->dev;
++	u32 dev_id = pcie->pci->pp.bridge ? pcie->pci->pp.bridge->domain_nr : 0;
++	struct qcom_pcie_drv_msg msg = {
++		.hdr = {
++			.major_ver = cpu_to_le16(1),
++			.msg_id = cpu_to_le16(QCOM_PCIE_DRV_MSG_CMD),
++			.payload_size = cpu_to_le16(sizeof(msg.dword)),
++			.dev_id = cpu_to_le32(dev_id),
++		},
++		.dword = { cpu_to_le32(cmd), cpu_to_le32(dev_id), cpu_to_le32(arg) },
++	};
++	int ret, retry = 5;
++
++	mutex_lock(&qcom_pcie_drv.lock);
++	if (!qcom_pcie_drv.rpdev) {
++		ret = -ENODEV;
++		goto out;
++	}
++
++	reinit_completion(&qcom_pcie_drv.ack);
++	qcom_pcie_drv.expect = qcom_pcie_drv.seq++;
++	if (qcom_pcie_drv.seq == 0xffff)
++		qcom_pcie_drv.seq = 0;
++	msg.hdr.seq = cpu_to_le16(qcom_pcie_drv.expect);
++
++	while ((ret = rpmsg_trysend(qcom_pcie_drv.rpdev->ept, &msg, sizeof(msg))) == -EBUSY &&
++	       retry--)
++		usleep_range(5000, 5100);
++	if (ret) {
++		dev_err(dev, "DRV: failed to send command %#x: %d\n", cmd, ret);
++		goto out;
++	}
++
++	if (!wait_for_completion_timeout(&qcom_pcie_drv.ack,
++					 msecs_to_jiffies(QCOM_PCIE_DRV_TIMEOUT_MS))) {
++		dev_err(dev, "DRV: no answer to command %#x\n", cmd);
++		ret = -ETIMEDOUT;
++	} else if (qcom_pcie_drv.status) {
++		dev_err(dev, "DRV: command %#x refused: %u\n", cmd, qcom_pcie_drv.status);
++		ret = -EIO;
++	}
++out:
++	mutex_unlock(&qcom_pcie_drv.lock);
++	return ret;
++}
++
++static int qcom_pcie_drv_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
++				  void *priv, u32 src)
++{
++	while (len >= (int)sizeof(struct qcom_pcie_drv_hdr)) {
++		struct qcom_pcie_drv_hdr *hdr = data;
++		u16 size = le16_to_cpu(hdr->payload_size);
++
++		data += sizeof(*hdr);
++		len -= sizeof(*hdr);
++		if (len < size)
++			break;
++		if (le16_to_cpu(hdr->msg_id) == QCOM_PCIE_DRV_MSG_ACK && size == 4 &&
++		    le16_to_cpu(hdr->reply_seq) == qcom_pcie_drv.expect) {
++			qcom_pcie_drv.status = le32_to_cpu(*(__le32 *)data);
++			complete(&qcom_pcie_drv.ack);
++		} else {
++			dev_info(&rpdev->dev, "DRV: message %#x (%u bytes) ignored\n",
++				 le16_to_cpu(hdr->msg_id), size);
++		}
++		data += size;
++		len -= size;
++	}
++	return 0;
++}
++
++static int qcom_pcie_drv_rpmsg_probe(struct rpmsg_device *rpdev)
++{
++	mutex_lock(&qcom_pcie_drv.lock);
++	qcom_pcie_drv.rpdev = rpdev;
++	mutex_unlock(&qcom_pcie_drv.lock);
++	dev_info(&rpdev->dev, "PCIe DRV service of the %s connected\n",
++		 rpdev->dev.parent ? dev_name(rpdev->dev.parent) : "DSP");
++	return 0;
++}
++
++static void qcom_pcie_drv_rpmsg_remove(struct rpmsg_device *rpdev)
++{
++	mutex_lock(&qcom_pcie_drv.lock);
++	qcom_pcie_drv.rpdev = NULL;
++	mutex_unlock(&qcom_pcie_drv.lock);
++}
++
++static const struct rpmsg_device_id qcom_pcie_drv_rpmsg_ids[] = {
++	{ .name = "pcie_drv" },
++	{ }
++};
++
++static struct rpmsg_driver qcom_pcie_drv_rpmsg_driver = {
++	.id_table = qcom_pcie_drv_rpmsg_ids,
++	.probe = qcom_pcie_drv_rpmsg_probe,
++	.remove = qcom_pcie_drv_rpmsg_remove,
++	.callback = qcom_pcie_drv_rpmsg_cb,
++	.drv.name = "qcom-pcie-drv",
++};
++
++static int __init qcom_pcie_drv_init(void)
++{
++	return register_rpmsg_driver(&qcom_pcie_drv_rpmsg_driver);
++}
++device_initcall(qcom_pcie_drv_init);
++
++static bool qcom_pcie_drv_capable(struct qcom_pcie *pcie)
++{
++	return pcie->cfg->ops->get_resources == qcom_pcie_get_resources_2_7_0;
++}
++
++static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend, bool vregs)
++{
++	struct qcom_pcie_port *port;
++
++	list_for_each_entry(port, &pcie->ports, list) {
++		if (!port->phy)
++			continue;
++		if (suspend)
++			qcom_qmp_pcie_drv_suspend(port->phy, vregs);
++		else
++			qcom_qmp_pcie_drv_resume(port->phy, vregs);
++	}
++}
++
++static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
++{
++	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
++	struct device *dev = pcie->pci->dev;
++	unsigned int release = READ_ONCE(drv_release);
++	int ret;
++
++	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE, 0);
++	if (ret)
++		return ret;
++
++	if (release & BIT(0))
++		clk_bulk_disable_unprepare(res->num_clks, res->clks);
++	if (release & (BIT(1) | BIT(2)))
++		qcom_pcie_drv_phys(pcie, true, release & BIT(2));
++	if (release & BIT(3)) {
++		icc_disable(pcie->icc_mem);
++		icc_disable(pcie->icc_cpu);
++		if (pcie->use_pm_opp)
++			dev_pm_opp_set_opp(dev, NULL);
++	}
++	pcie->drv_active = true;
++	pcie->drv_release = release;
++
++	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE_L1SS_SLEEP,
++				 READ_ONCE(drv_l1ss_timeout_ms));
++	dev_info(dev, "DRV: link handed to the ADSP for sleep (release %#x)%s\n",
++		 release, ret ? ", L1ss sleep not enabled" : "");
++	return 0;
++}
++
++static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
++{
++	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
++	struct device *dev = pcie->pci->dev;
++	unsigned int release = pcie->drv_release;
++	int ret;
++
++	qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE_L1SS_SLEEP, 0);
++
++	if (release & BIT(3)) {
++		if (pcie->use_pm_opp)
++			qcom_pcie_set_max_opp(dev);
++		icc_enable(pcie->icc_cpu);
++		icc_enable(pcie->icc_mem);
++	}
++	if (release & (BIT(1) | BIT(2)))
++		qcom_pcie_drv_phys(pcie, false, release & BIT(2));
++	if (release & BIT(0)) {
++		ret = clk_bulk_prepare_enable(res->num_clks, res->clks);
++		if (ret)
++			dev_err(dev, "DRV: failed to enable clocks: %d\n", ret);
++	}
++
++	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE, 0);
++	pcie->drv_active = false;
++	dev_info(dev, "DRV: link back from the ADSP%s, link %s\n",
++		 ret ? " (no answer)" : "",
++		 dw_pcie_link_up(pcie->pci) ? "up" : "DOWN");
++}
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;
+@@ -2241,6 +2496,11 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (!pcie->pci->suspended && READ_ONCE(drv_in_suspend) &&
++	    qcom_pcie_drv_capable(pcie) && dw_pcie_link_up(pcie->pci) &&
++	    !qcom_pcie_drv_suspend(pcie))
++		return 0;
++
+ 	if (pcie->pci->suspended) {
+ 		ret = icc_disable(pcie->icc_mem);
+ 		if (ret)
+@@ -2295,6 +2555,12 @@
+ 	if (!pcie)
+ 		return 0;
+ 
++	if (pcie->drv_active) {
++		qcom_pcie_drv_resume(pcie);
++		qcom_pcie_icc_opp_update(pcie);
++		return 0;
++	}
++
+ 	if (pcie->pci->suspended) {
+ 		if (pcie->use_pm_opp) {
+ 			ret = qcom_pcie_set_max_opp(dev);
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+@@ -5103,6 +5103,49 @@
+ 	return 0;
+ }
+ 
++/* DRV: drop the host's clock (and supply) votes with the link kept up. */
++int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool vregs)
++{
++	struct qmp_pcie *qmp = phy_get_drvdata(phy);
++	int i;
++
++	clk_bulk_disable_unprepare(qmp->num_pipe_clks, qmp->pipe_clks);
++	for (i = ARRAY_SIZE(qmp_pciephy_clk_l) - 1; i >= 0; i--)
++		if (strcmp(qmp->clks[i].id, "ref"))
++			clk_disable_unprepare(qmp->clks[i].clk);
++	if (vregs && qmp->cfg->num_vregs)
++		regulator_bulk_disable(qmp->cfg->num_vregs, qmp->vregs);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_suspend);
++
++int qcom_qmp_pcie_drv_resume(struct phy *phy, bool vregs)
++{
++	struct qmp_pcie *qmp = phy_get_drvdata(phy);
++	int i, ret;
++
++	if (vregs && qmp->cfg->num_vregs) {
++		ret = regulator_bulk_enable(qmp->cfg->num_vregs, qmp->vregs);
++		if (ret)
++			dev_err(qmp->dev, "DRV: failed to enable supplies: %d\n", ret);
++	}
++	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
++		if (!strcmp(qmp->clks[i].id, "ref"))
++			continue;
++		ret = clk_prepare_enable(qmp->clks[i].clk);
++		if (ret)
++			dev_err(qmp->dev, "DRV: failed to enable %s clock: %d\n",
++				qmp->clks[i].id, ret);
++	}
++	ret = clk_bulk_prepare_enable(qmp->num_pipe_clks, qmp->pipe_clks);
++	if (ret)
++		dev_err(qmp->dev, "DRV: failed to enable pipe clock: %d\n", ret);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_resume);
++
+ static const struct phy_ops qmp_pcie_phy_ops = {
+ 	.power_on	= qmp_pcie_enable,
+ 	.power_off	= qmp_pcie_disable,
+--- a/include/linux/phy/qcom-qmp-pcie-drv.h
++++ b/include/linux/phy/qcom-qmp-pcie-drv.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Qualcomm DRV: while the ADSP keeps a PCIe link in L1ss through system
++ * sleep, the host drops its own votes on the QMP PHY's clocks (all but the
++ * refclk enable, which Qualcomm marks "suppressible") and, optionally, its
++ * supplies, without resetting the PHY.
++ */
++#ifndef __PHY_QCOM_QMP_PCIE_DRV_H
++#define __PHY_QCOM_QMP_PCIE_DRV_H
++
++struct phy;
++
++#if IS_BUILTIN(CONFIG_PHY_QCOM_QMP_PCIE)
++int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool vregs);
++int qcom_qmp_pcie_drv_resume(struct phy *phy, bool vregs);
++#else
++static inline int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool vregs) { return -EOPNOTSUPP; }
++static inline int qcom_qmp_pcie_drv_resume(struct phy *phy, bool vregs) { return -EOPNOTSUPP; }
++#endif
++
++#endif
