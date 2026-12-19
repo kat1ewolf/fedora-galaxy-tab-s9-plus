@@ -3700,3 +3700,11 @@ NetworkManager (1.58.1, also main): on wake it takes down every wake-on-WLAN
 device on purpose ("Belatedly take down Wake-on-LAN devices") and reconnects,
 which would drop a connection kept through sleep. A small patch (keep an
 activated Wi-Fi device, renew DHCP) is drafted, not applied.
+
+Cleanup: the L2/L3-route patches are removed (`pcie-qcom-keep-votes-in-suspend`,
+`pcie-dwc-l23-endpoints-only`, `pcie-qcom-qactive-override`,
+`pcie-dwc-l23-pme-off`; in git history if ever needed). Kept for the DRV
+work: `ath11k-wow-suspend-switch`, `pcie-qcom-wake-irq`,
+`ath11k-log-wow-wake-reason`, and `ath11k-wow-enable-flags`
+(`ath11k.wow_enable_flags`, now default 0 as mainline). DRV continues in the
+`gts9p-drv` branch.
