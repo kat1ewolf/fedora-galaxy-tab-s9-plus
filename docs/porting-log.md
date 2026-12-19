@@ -3748,3 +3748,24 @@ event ring 3, offloaded to the ADSP). The "Invalid device id" fits a device
 the ADSP never had registered through the satellite. Next: MHI satellite
 support, the QMI DRV bit and WoW flags 0x30, then the sleep test again.
 Awake L1ss tests cannot work without the firmware in WoW.
+
+Later the same night (kernels 905-907):
+- `ath11k-qcom-host-cap` (`ath11k.qcom_host_cap`, off): host capabilities
+  as One UI's cnss2: no `nm_modem` bits (mainline tells the firmware it is a
+  non-Qualcomm host with internal sleep clock, PCIe global reset and PME in
+  D3cold) and the feature list TLV 0x27 with CNSS_DRV_SUPPORT. The firmware
+  boots and associates normally with it, and the WoW page fault is gone.
+- DRV sleep with it and WoW flags 0x30: the ADSP still dies on the enable
+  (`watchdog received: pciedrv.c:240 Invalid device id devid:0`) within
+  0.25 ms; the same with MHI's normal M3 instead of fast suspend, and after
+  a hand-sent MHI satellite hello (accepted silently, no commands back).
+- ADSP image strings (`adsp.b08`): pciedrv has an APPS channel and "remote
+  IPC" channels for satellite clients ("SAT IPC Channel to client id",
+  "Vote On cmd was received for device %d from %d", "Client %d is down,
+  releasing any votes"), per-device init at boot, and the device-id check
+  in its message processor ahead of the enable handler.
+
+Not reached yet: a DRV handoff the ADSP accepts in suspend. Candidates: the
+full MHI satellite (the Wi-Fi side as a pciedrv client with its own votes),
+or a precondition visible only in the ADSP's own log. Tablet restored to
+defaults (switches off, no modprobe option, hook and connection as packaged).
