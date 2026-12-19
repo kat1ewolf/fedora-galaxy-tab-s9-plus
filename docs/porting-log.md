@@ -3708,3 +3708,43 @@ work: `ath11k-wow-suspend-switch`, `pcie-qcom-wake-irq`,
 `ath11k-log-wow-wake-reason`, and `ath11k-wow-enable-flags`
 (`ath11k.wow_enable_flags`, now default 0 as mainline). DRV continues in the
 `gts9p-drv` branch.
+
+## 2026-12-18/19: Wi-Fi DRV (gts9p-drv branch), first steps (kernels 901-905)
+
+Qualcomm DRV keeps the Wi-Fi PCIe link serviceable while the SoC sleeps:
+the ADSP holds the link's votes and runs its L1ss sleep. The protocol is in
+Qualcomm's pci-msm (glink channel `pcie_drv`: a 24-byte header and four
+dwords per command, acknowledged by sequence number). The ADSP offers
+`pcie_drv` and `mhi_sat` under Fedora. Stock DT: RC 0 (`cell-index 0`),
+`qcom,drv-name = "lpass"`, L1ss timeout 5 ms, L1.2 threshold scale 2 value
+150, `no-l0s-supported`, aux clock 20 MHz.
+
+Kernel pieces (all off by default): `mhi-fast-suspend` (host-only M3, after
+Qualcomm's MHI), `ath11k-drv-suspend` (`ath11k_pci.drv_suspend`: fast
+suspend, chip kept in D0), `pcie-qcom-drv` (`pcie_qcom.drv_in_suspend`: the
+`pcie_drv` client, host votes dropped by `drv_release`, CLKREQ override
+cleared at resume, `drv_debug_cmd` to send one command and dump PARF
+state). rpmsg char devices built in.
+
+Results:
+- Awake, the ADSP acknowledges every command (enable, L1ss sleep on/off,
+  disable) with status 0.
+- First real sleep (WoW, fast suspend, D0): the DRV enable sent from
+  suspend_noirq crashed the ADSP: `pciedrv.c:240 Invalid device id
+  devid:0` (it recovered; the sensors needed a reboot). The same command
+  awake is accepted: the ADSP only looks the device up once it really
+  takes the link.
+- Awake with L1ss sleep on and Wi-Fi idle, the link goes down within
+  seconds (LTSSM 0x5, CLKREQ override 0x20 -> 0x10) and does not come back
+  after L1ss sleep off, override clear and DRV disable; same with L0s off.
+  Once (with PARF_SYS_CTRL bit 3 also cleared) the tablet hard-reset and
+  the WCN6855 stayed wedged until a clean reboot.
+
+Reading: the firmware must take part. Qualcomm's WoW flag 0x10 is "Enable
+L1SS sleep for PCIE DRV case", cnss2 announces DRV in the QMI host
+capabilities (CNSS_DRV_SUPPORT), and the ADSP and the Wi-Fi firmware talk
+over the MHI satellite (`mhi_sat`; MHI channels 50, 51, 70, 71, "ADSP_0-3",
+event ring 3, offloaded to the ADSP). The "Invalid device id" fits a device
+the ADSP never had registered through the satellite. Next: MHI satellite
+support, the QMI DRV bit and WoW flags 0x30, then the sleep test again.
+Awake L1ss tests cannot work without the firmware in WoW.
