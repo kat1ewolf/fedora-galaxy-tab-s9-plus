@@ -19,7 +19,7 @@
  };
  
  #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
-@@ -2228,6 +2233,342 @@
+@@ -2228,6 +2233,374 @@
  	return ret;
  }
  
@@ -44,6 +44,15 @@
 +#define PARF_CLKREQ_OVERRIDE			0x2b0
 +#define PARF_CLKREQ_IN_ENABLE			BIT(1)
 +#define PARF_CLKREQ_IN_VALUE			BIT(3)
++#define PARF_SYS_CTRL_AUX_CORE_CLK_SYNC		BIT(3)
++#define PARF_PM_STTS				0x24
++/* DBI: the aux clock frequency (MHz) the L1ss timers run on; One UI: 20 */
++#define PCIE_DBI_AUX_CLK_FREQ			0xb40
++
++static unsigned int drv_aux_clk_mhz = 20;
++module_param(drv_aux_clk_mhz, uint, 0644);
++MODULE_PARM_DESC(drv_aux_clk_mhz,
++		 "Aux clock frequency programmed for L1ss before DRV, MHz; 0: leave (default: 20, as One UI)");
 +
 +struct qcom_pcie_drv_hdr {
 +	__le16 major_ver;
@@ -150,10 +159,29 @@
 +
 +static void qcom_pcie_drv_dump(struct qcom_pcie *pcie, const char *when)
 +{
-+	dev_info(pcie->pci->dev, "DRV %s: LTSSM %#x, link %s, CLKREQ override %#x\n",
++	dev_info(pcie->pci->dev,
++		 "DRV %s: LTSSM %#x, link %s, CLKREQ override %#x, SYS_CTRL %#x, PM_CTRL %#x, PM_STTS %#x, aux clk %u\n",
 +		 when, readl(pcie->parf + PARF_LTSSM) & 0x3f,
 +		 dw_pcie_link_up(pcie->pci) ? "up" : "down",
-+		 readl(pcie->parf + PARF_CLKREQ_OVERRIDE));
++		 readl(pcie->parf + PARF_CLKREQ_OVERRIDE),
++		 readl(pcie->parf + PARF_SYS_CTRL), readl(pcie->parf + PARF_PM_CTRL),
++		 readl(pcie->parf + PARF_PM_STTS),
++		 dw_pcie_readl_dbi(pcie->pci, PCIE_DBI_AUX_CLK_FREQ));
++}
++
++/* What pci-msm programs for L1ss that mainline does not (refclk really off under DRV) */
++static void qcom_pcie_drv_link_prep(struct qcom_pcie *pcie)
++{
++	unsigned int mhz = READ_ONCE(drv_aux_clk_mhz);
++	u32 val;
++
++	if (mhz) {
++		dw_pcie_dbi_ro_wr_en(pcie->pci);
++		dw_pcie_writel_dbi(pcie->pci, PCIE_DBI_AUX_CLK_FREQ, mhz);
++		dw_pcie_dbi_ro_wr_dis(pcie->pci);
++	}
++	val = readl(pcie->parf + PARF_SYS_CTRL);
++	writel(val & ~PARF_SYS_CTRL_AUX_CORE_CLK_SYNC, pcie->parf + PARF_SYS_CTRL);
 +}
 +
 +static void qcom_pcie_drv_clear_clkreq_override(struct qcom_pcie *pcie)
@@ -165,7 +193,7 @@
 +		       pcie->parf + PARF_CLKREQ_OVERRIDE);
 +}
 +
-+/* Debug values below 0xc0000000: 1 dump PARF state, 2 clear CLKREQ override (RC 0) */
++/* Debug values below 0xc0000000 (RC 0): 1 dump, 2 clear CLKREQ override, 3 L1ss prep */
 +static int qcom_pcie_drv_debug_local(u32 cmd)
 +{
 +	struct device *dev;
@@ -177,8 +205,11 @@
 +	pcie = dev_get_drvdata(dev);
 +	if (pcie && cmd == 2)
 +		qcom_pcie_drv_clear_clkreq_override(pcie);
++	if (pcie && cmd == 3)
++		qcom_pcie_drv_link_prep(pcie);
 +	if (pcie)
-+		qcom_pcie_drv_dump(pcie, cmd == 2 ? "debug (override cleared)" : "debug");
++		qcom_pcie_drv_dump(pcie, cmd == 2 ? "debug (override cleared)" :
++				   cmd == 3 ? "debug (link prepared)" : "debug");
 +	put_device(dev);
 +	return pcie ? 0 : -ENODEV;
 +}
@@ -296,6 +327,7 @@
 +	unsigned int release = READ_ONCE(drv_release);
 +	int ret;
 +
++	qcom_pcie_drv_link_prep(pcie);
 +	qcom_pcie_drv_dump(pcie, "suspend");
 +	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE, 0);
 +	if (ret)
@@ -362,7 +394,7 @@
  static int qcom_pcie_suspend_noirq(struct device *dev)
  {
  	struct qcom_pcie *pcie;
-@@ -2241,6 +2582,11 @@
+@@ -2241,6 +2614,11 @@
  	if (ret)
  		return ret;
  
@@ -374,7 +406,7 @@
  	if (pcie->pci->suspended) {
  		ret = icc_disable(pcie->icc_mem);
  		if (ret)
-@@ -2295,6 +2641,12 @@
+@@ -2295,6 +2673,12 @@
  	if (!pcie)
  		return 0;
  
