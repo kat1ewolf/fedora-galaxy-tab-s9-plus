@@ -244,6 +244,8 @@ apply_unless 'l23_pme_off' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-dwc-l23-pme-off.patch
 apply_unless 'Logged always: which event woke the host' \
 	drivers/net/wireless/ath/ath11k/wmi.c ath11k-log-wow-wake-reason.patch
+apply_unless 'wow_enable_flags' \
+	drivers/net/wireless/ath/ath11k/wmi.c ath11k-wow-system-suspend-flag.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
