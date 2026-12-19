@@ -247,6 +247,8 @@ apply_unless 'mhi_fast_suspended' \
 	drivers/net/wireless/ath/ath11k/pci.h ath11k-drv-suspend.patch
 apply_unless 'drv_in_suspend' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv.patch
+apply_unless 'qcom_host_cap' \
+	drivers/net/wireless/ath/ath11k/qmi.c ath11k-qcom-host-cap.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \

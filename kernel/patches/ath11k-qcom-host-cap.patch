@@ -1,0 +1,79 @@
+--- a/drivers/net/wireless/ath/ath11k/qmi.c
++++ b/drivers/net/wireless/ath/ath11k/qmi.c
+@@ -275,6 +275,24 @@
+ 					   mem_cfg_mode),
+ 	},
+ 	{
++		.data_type	= QMI_OPT_FLAG,
++		.elem_len	= 1,
++		.elem_size	= sizeof(u8),
++		.array_type	= NO_ARRAY,
++		.tlv_type	= 0x27,
++		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
++					   feature_list_valid),
++	},
++	{
++		.data_type	= QMI_UNSIGNED_8_BYTE,
++		.elem_len	= 1,
++		.elem_size	= sizeof(u64),
++		.array_type	= NO_ARRAY,
++		.tlv_type	= 0x27,
++		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
++					   feature_list),
++	},
++	{
+ 		.data_type	= QMI_EOTI,
+ 		.array_type	= NO_ARRAY,
+ 		.tlv_type	= QMI_COMMON_TLV_TYPE,
+@@ -1707,6 +1725,11 @@
+ 
+ /* clang stack usage explodes if this is inlined */
+ static noinline_for_stack
++static bool qcom_host_cap;
++module_param(qcom_host_cap, bool, 0644);
++MODULE_PARM_DESC(qcom_host_cap,
++		 "Host capabilities as Qualcomm's cnss2 with DRV: no nm_modem bits, DRV feature (default: off, under test; read at firmware start)");
++
+ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
+ {
+ 	struct qmi_wlanfw_host_cap_req_msg_v01 req;
+@@ -1739,6 +1762,19 @@
+ 	req.cal_done_valid = 1;
+ 	req.cal_done = ab->qmi.cal_done;
+ 
++	/*
++	 * As Qualcomm's cnss2 on a Qualcomm SoC with DRV (One UI on the Galaxy
++	 * Tab S9+): no nm_modem bits (not a non-Qualcomm host, external sleep
++	 * clock, no PCIe global reset or PME in D3cold) and the feature list
++	 * with CNSS_DRV_SUPPORT (bit 1).  Read when the firmware starts.
++	 */
++	if (READ_ONCE(qcom_host_cap)) {
++		req.feature_list_valid = 1;
++		req.feature_list = BIT_ULL(1);
++		ath11k_info(ab, "qmi host cap as a Qualcomm host with DRV\n");
++		goto send;
++	}
++
+ 	if (ab->hw_params.internal_sleep_clock) {
+ 		req.nm_modem_valid = 1;
+ 
+@@ -1758,6 +1794,7 @@
+ 
+ 	req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
+ 
++send:
+ 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
+ 
+ 	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+--- a/drivers/net/wireless/ath/ath11k/qmi.h
++++ b/drivers/net/wireless/ath/ath11k/qmi.h
+@@ -186,6 +186,9 @@
+ 	u32 mem_bucket;
+ 	u8 mem_cfg_mode_valid;
+ 	u8 mem_cfg_mode;
++	/* TLVs 0x1D-0x26 not sent */
++	u8 feature_list_valid;
++	u64 feature_list;
+ };
+ 
+ struct qmi_wlanfw_host_cap_resp_msg_v01 {
