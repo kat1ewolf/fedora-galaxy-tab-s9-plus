@@ -138,3 +138,9 @@ CONFIG_TOUCHSCREEN_STM_FTS1BA90A=y
 # probe deferred for the rest of the boot.  Exactly the failure mode this
 # fragment's header warns about, one more time.
 CONFIG_INTERCONNECT_QCOM_OSM_L3=y
+
+# rpmsg character devices, built in (the inherited config has them =m, but
+# only selected modules are packaged): /dev/rpmsg* for userspace clients of
+# glink services such as the ADSP's "pcie_drv" (Wi-Fi DRV work).
+CONFIG_RPMSG_CTRL=y
+CONFIG_RPMSG_CHAR=y
