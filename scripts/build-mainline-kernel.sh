@@ -240,6 +240,8 @@ apply_unless 'l23_endpoints_only' \
 	drivers/pci/controller/dwc/pcie-designware.h pcie-dwc-l23-endpoints-only.patch
 apply_unless 'PARF_CFG_BITS_3_QACTIVE_OVERRIDE' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-qactive-override.patch
+apply_unless 'l23_pme_off' \
+	drivers/pci/controller/dwc/pcie-qcom.c pcie-dwc-l23-pme-off.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
