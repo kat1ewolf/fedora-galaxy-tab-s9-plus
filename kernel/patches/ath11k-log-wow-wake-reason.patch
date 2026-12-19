@@ -1,0 +1,14 @@
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -8603,8 +8603,9 @@
+ 	switch (tag) {
+ 	case WMI_TAG_WOW_EVENT_INFO:
+ 		memcpy(ev, ptr, sizeof(*ev));
+-		ath11k_dbg(ab, ATH11K_DBG_WMI, "wow wakeup host reason %d %s\n",
+-			   ev->wake_reason, wow_reason(ev->wake_reason));
++		/* Logged always: which event woke the host from WoW sleep. */
++		ath11k_info(ab, "wow wakeup host reason %d %s\n",
++			    ev->wake_reason, wow_reason(ev->wake_reason));
+ 		break;
+ 
+ 	case WMI_TAG_ARRAY_BYTE:
