@@ -1,0 +1,24 @@
+--- a/src/core/nm-manager.c
++++ b/src/core/nm-manager.c
+@@ -7370,6 +7370,21 @@
+                 if (nm_device_is_software(device))
+                     continue;
+ 
++                /* A Wi-Fi device kept associated through sleep (WoWLAN) stays up:
++                 * taking it down would drop the connection the firmware kept.  Its
++                 * DHCP lease is renewed below, as for software devices; if the
++                 * association was lost, the supplicant reports it as usual.
++                 */
++                if (nm_device_get_device_type(device) == NM_DEVICE_TYPE_WIFI
++                    && nm_device_get_state(device) == NM_DEVICE_STATE_ACTIVATED
++                    && device_is_wake_on_lan(priv->platform, device)) {
++                    _LOGD(LOGD_SUSPEND,
++                          "sleep: %s kept its connection through sleep (wake-on-wlan)",
++                          nm_device_get_ip_iface(device));
++                    nm_device_update_dynamic_ip_setup(device, "wake up");
++                    continue;
++                }
++
+                 /* Belatedly take down Wake-on-LAN devices; ideally we wouldn't have to do this
+                  * but for now it's the only way to make sure we re-check their connectivity.
+                  */

@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Fedora's sources and patches, and ours, live in packaging/NetworkManager.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+cp "$repo"/packaging/NetworkManager/* "${1:?OUTDIR}/"
