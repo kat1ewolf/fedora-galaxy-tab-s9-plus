@@ -18,7 +18,7 @@
  };
  
  #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
-@@ -2228,6 +2232,297 @@
+@@ -2228,6 +2232,322 @@
  	return ret;
  }
  
@@ -257,6 +257,31 @@
 +	}
 +}
 +
++static int qcom_pcie_drv_endpoint_in_d0(struct pci_dev *pdev, void *data)
++{
++	bool *in_d0 = data;
++
++	if (!pci_is_bridge(pdev) && pdev->current_state == PCI_D0)
++		*in_d0 = true;
++	return 0;
++}
++
++/*
++ * Only an endpoint its driver kept in D0 through the sleep (ath11k with
++ * drv_sleep) needs the link; otherwise the PCI core has put it in D3hot.
++ */
++static bool qcom_pcie_drv_wanted(struct qcom_pcie *pcie)
++{
++	struct pci_host_bridge *bridge = pcie->pci->pp.bridge;
++	bool in_d0 = false;
++
++	if (!READ_ONCE(drv_in_suspend) || !qcom_pcie_drv_capable(pcie) ||
++	    !bridge || !bridge->bus || !dw_pcie_link_up(pcie->pci))
++		return false;
++	pci_walk_bus(bridge->bus, qcom_pcie_drv_endpoint_in_d0, &in_d0);
++	return in_d0;
++}
++
 +static int qcom_pcie_drv_suspend(struct qcom_pcie *pcie)
 +{
 +	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
@@ -316,19 +341,18 @@
  static int qcom_pcie_suspend_noirq(struct device *dev)
  {
  	struct qcom_pcie *pcie;
-@@ -2241,6 +2536,11 @@
+@@ -2241,6 +2561,10 @@
  	if (ret)
  		return ret;
  
-+	if (!pcie->pci->suspended && READ_ONCE(drv_in_suspend) &&
-+	    qcom_pcie_drv_capable(pcie) && dw_pcie_link_up(pcie->pci) &&
++	if (!pcie->pci->suspended && qcom_pcie_drv_wanted(pcie) &&
 +	    !qcom_pcie_drv_suspend(pcie))
 +		return 0;
 +
  	if (pcie->pci->suspended) {
  		ret = icc_disable(pcie->icc_mem);
  		if (ret)
-@@ -2295,6 +2595,12 @@
+@@ -2295,6 +2619,12 @@
  	if (!pcie)
  		return 0;
  
