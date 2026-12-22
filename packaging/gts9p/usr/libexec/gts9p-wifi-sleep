@@ -13,11 +13,11 @@
 #                             choice (udev, when the Wi-Fi phy appears)
 #   gts9p-wifi-sleep status   on or off
 #
-# The kernel switches are ath11k.drv_sleep (the firmware takes it at its
-# next start, so the first sleep after turning it on is an ordinary one) and
-# pcie_qcom.drv_in_suspend.  WoWLAN triggers must be set for a DRV sleep;
-# NetworkManager leaves them alone when the connection's wake-on-wlan is
-# "default".
+# The kernel switches are ath11k.drv_sleep and pcie_qcom.drv_in_suspend.
+# The Wi-Fi firmware takes drv_sleep when it starts (its host capabilities),
+# so turning it on restarts the Wi-Fi driver (a couple of seconds offline).
+# WoWLAN triggers must be set for a DRV sleep; NetworkManager leaves them
+# alone when the connection's wake-on-wlan is "default".
 set -u
 
 FLAG=${GTS9P_WIFI_SLEEP_FLAG:-/var/lib/gts9p-wifi/keep-in-sleep}
@@ -37,6 +37,18 @@ ath11k_phys() {
 
 set_param() {
 	[ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null
+}
+
+# Restart ath11k so its firmware starts with the DRV host capabilities.
+restart_wifi() {
+	drv=$SYS/bus/pci/drivers/ath11k_pci
+	for dev in "$drv"/0000:*; do
+		[ -e "$dev" ] || continue
+		dev=${dev##*/}
+		printf '%s\n' "$dev" > "$drv/unbind" 2>/dev/null &&
+			printf '%s\n' "$dev" > "$drv/bind" 2>/dev/null ||
+			note "could not restart the Wi-Fi driver for $dev"
+	done
 }
 
 apply() {
@@ -59,10 +71,13 @@ apply() {
 
 case "${1:-}" in
 on)
+	was_on=$(cat "$SYS/module/ath11k/parameters/drv_sleep" 2>/dev/null)
 	mkdir -p "$(dirname "$FLAG")" && : > "$FLAG" || exit 1
 	printf '# gts9p-wifi-sleep: keep Wi-Fi connected in sleep\noptions ath11k drv_sleep=1\n' > "$MODPROBE" || exit 1
 	apply
-	note 'Wi-Fi kept connected in sleep (from the next Wi-Fi firmware start)'
+	# The udev rule applies the switches again when the phy comes back.
+	[ "$was_on" = Y ] || restart_wifi
+	note 'Wi-Fi kept connected in sleep'
 	;;
 off)
 	rm -f -- "$FLAG" "$MODPROBE"

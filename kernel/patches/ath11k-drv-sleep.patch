@@ -137,7 +137,7 @@
  #include <linux/of.h>
  #include <linux/time.h>
  #include <linux/vmalloc.h>
-@@ -1280,6 +1281,69 @@
+@@ -1280,6 +1281,79 @@
  	return ret;
  }
  
@@ -162,17 +162,23 @@
 +	ab_pci->drv_wake_armed = 0;
 +
 +	/* The firmware's wake MSI (given in the QMI host capabilities) has
-+	 * no handler in ath11k; take it so it can wake the system.
++	 * no handler in ath11k; take it for this sleep so it can wake the
++	 * system (freed again at resume_early).
 +	 */
-+	if (!ab_pci->drv_wake_irq) {
++	ab_pci->drv_wake_irq = 0;
++	{
 +		u32 data, base;
 +		int num;
 +
 +		if (!ath11k_pcic_get_user_msi_assignment(ab, "WAKE", &num, &data,
 +							 &base)) {
 +			irq = pci_irq_vector(pdev, base);
-+			if (irq >= 0 && !request_irq(irq, ath11k_pci_drv_wake_handler,
-+						     0, "ath11k_wake", ab))
++			ret = irq < 0 ? irq :
++			      request_irq(irq, ath11k_pci_drv_wake_handler, 0,
++					  "ath11k_wake", ab);
++			if (ret)
++				ath11k_warn(ab, "DRV: no wake MSI: %d\n", ret);
++			else
 +				ab_pci->drv_wake_irq = irq;
 +		}
 +	}
@@ -202,12 +208,16 @@
 +	for_each_set_bit(i, &armed, 32)
 +		disable_irq_wake(pci_irq_vector(ab_pci->pdev, i));
 +	ab_pci->drv_wake_armed = 0;
++	if (ab_pci->drv_wake_irq) {
++		free_irq(ab_pci->drv_wake_irq, ab);
++		ab_pci->drv_wake_irq = 0;
++	}
 +}
 +
  static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
  {
  	struct ath11k_base *ab = dev_get_drvdata(dev);
-@@ -1289,6 +1353,14 @@
+@@ -1289,6 +1363,14 @@
  	if (ret)
  		ath11k_warn(ab, "failed to late suspend core: %d\n", ret);
  
@@ -222,7 +232,7 @@
  	/* Similar to ath11k_pci_pm_suspend(), we return success here
  	 * even error happens, to allow system suspend/hibernation survive.
  	 */
-@@ -1300,6 +1372,8 @@
+@@ -1300,6 +1382,8 @@
  	struct ath11k_base *ab = dev_get_drvdata(dev);
  	int ret;
  
@@ -241,7 +251,7 @@
 +	bool mhi_fast_suspended;
 +	/* MSI vectors armed as wakeup interrupts for a DRV sleep */
 +	u32 drv_wake_armed;
-+	/* the firmware's wake MSI, requested at the first DRV sleep */
++	/* the firmware's wake MSI, requested for a DRV sleep */
 +	int drv_wake_irq;
  };
  
