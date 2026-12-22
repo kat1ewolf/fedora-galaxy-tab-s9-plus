@@ -3,4 +3,8 @@
 # Fedora's sources and patches, and ours, live in packaging/NetworkManager.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-cp "$repo"/packaging/NetworkManager/* "${1:?OUTDIR}/"
+out=${1:?OUTDIR}
+cp "$repo"/packaging/NetworkManager/* "$out/"
+# Under qemu, -flto=auto and one job per host CPU ran ~80 lto1 processes and
+# exhausted a 16 GB build host; four of each is enough.
+printf '%s\n' '_smp_build_ncpus 4' '_lto_cflags -flto=4 -ffat-lto-objects' > "$out/defines"
