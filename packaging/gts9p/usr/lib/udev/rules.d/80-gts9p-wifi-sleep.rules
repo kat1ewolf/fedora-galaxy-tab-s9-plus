@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Keep Wi-Fi connected in sleep (gts9p-wifi-sleep): set the kernel switches
+# and the WoWLAN triggers whenever the ath11k Wi-Fi phy appears.
+ACTION=="add", SUBSYSTEM=="ieee80211", DRIVERS=="ath11k_pci", RUN+="/usr/libexec/gts9p-wifi-sleep apply"

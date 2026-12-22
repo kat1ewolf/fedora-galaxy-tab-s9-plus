@@ -22,6 +22,8 @@ Requires:       qrtr
 Requires:       pd-mapper
 # hciconfig, for ubuntu-gts9u-bluetooth-address
 Requires:       bluez
+# gts9p-wifi-sleep sets the WoWLAN triggers
+Requires:       iw
 # The charging screen for the charger boot.
 Requires:       gts9p-charger
 # GPS through the modem DSP (docs/gps.md).

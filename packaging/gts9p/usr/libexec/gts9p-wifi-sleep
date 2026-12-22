@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Keep Wi-Fi connected in sleep (Qualcomm DRV, docs/porting-log.md
+# 2026-12-22): the WCN6855 stays associated in WoW with its firmware running
+# while the ADSP keeps the PCIe link serviceable, so the SoC still reaches
+# CXSD; a magic packet or a lost connection wakes the tablet.  Off by
+# default.
+#
+#   gts9p-wifi-sleep on       remember it and turn it on now
+#   gts9p-wifi-sleep off      forget it and turn it off now
+#   gts9p-wifi-sleep apply    set the kernel and WoWLAN to the remembered
+#                             choice (udev, when the Wi-Fi phy appears)
+#   gts9p-wifi-sleep status   on or off
+#
+# The kernel switches are ath11k.drv_sleep (the firmware takes it at its
+# next start, so the first sleep after turning it on is an ordinary one) and
+# pcie_qcom.drv_in_suspend.  WoWLAN triggers must be set for a DRV sleep;
+# NetworkManager leaves them alone when the connection's wake-on-wlan is
+# "default".
+set -u
+
+FLAG=${GTS9P_WIFI_SLEEP_FLAG:-/var/lib/gts9p-wifi/keep-in-sleep}
+MODPROBE=${GTS9P_WIFI_SLEEP_MODPROBE:-/etc/modprobe.d/gts9p-wifi-sleep.conf}
+SYS=${GTS9P_WIFI_SLEEP_SYS:-/sys}
+
+note() { logger -t gts9p-wifi-sleep "$1" 2>/dev/null || true; }
+
+ath11k_phys() {
+	for phy in "$SYS"/class/ieee80211/*; do
+		[ -e "$phy" ] || continue
+		case "$(readlink -f "$phy/device/driver" 2>/dev/null)" in
+			*/ath11k_pci) echo "${phy##*/}" ;;
+		esac
+	done
+}
+
+set_param() {
+	[ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null
+}
+
+apply() {
+	if [ -e "$FLAG" ]; then
+		want=Y
+	else
+		want=N
+	fi
+	set_param "$SYS/module/pcie_qcom/parameters/drv_in_suspend" $want
+	set_param "$SYS/module/ath11k/parameters/drv_sleep" $want
+	for phy in $(ath11k_phys); do
+		if [ $want = Y ]; then
+			iw phy "$phy" wowlan enable magic-packet disconnect 2>/dev/null ||
+				note "could not set the WoWLAN triggers of $phy"
+		else
+			iw phy "$phy" wowlan disable 2>/dev/null || true
+		fi
+	done
+}
+
+case "${1:-}" in
+on)
+	mkdir -p "$(dirname "$FLAG")" && : > "$FLAG" || exit 1
+	printf '# gts9p-wifi-sleep: keep Wi-Fi connected in sleep\noptions ath11k drv_sleep=1\n' > "$MODPROBE" || exit 1
+	apply
+	note 'Wi-Fi kept connected in sleep (from the next Wi-Fi firmware start)'
+	;;
+off)
+	rm -f -- "$FLAG" "$MODPROBE"
+	apply
+	note 'Wi-Fi turned off in sleep'
+	;;
+apply)
+	apply
+	;;
+status)
+	if [ -e "$FLAG" ]; then echo on; else echo off; fi
+	;;
+*)
+	echo "usage: gts9p-wifi-sleep on|off|apply|status" >&2
+	exit 2
+	;;
+esac
+exit 0

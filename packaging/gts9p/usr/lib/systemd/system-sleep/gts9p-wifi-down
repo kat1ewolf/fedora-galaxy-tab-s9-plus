@@ -9,6 +9,8 @@
 case "$1" in
 	pre)
 		[ "$(cat /sys/module/ath11k/parameters/background_resume 2>/dev/null)" = Y ] || exit 0
+		# Wi-Fi kept connected in sleep (gts9p-wifi-sleep): leave it up.
+		[ "$(cat /sys/module/ath11k/parameters/drv_sleep 2>/dev/null)" = Y ] && exit 0
 		for dev in /sys/class/net/*; do
 			case "$(readlink -f "$dev/device/driver" 2>/dev/null)" in
 				*/ath11k_pci) ip link set "${dev##*/}" down 2>/dev/null || true ;;
