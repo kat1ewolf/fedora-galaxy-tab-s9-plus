@@ -236,22 +236,19 @@ apply_unless 'qcom_pcie_setup_wake' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-wake-irq.patch
 apply_unless 'Logged always: which event woke the host' \
 	drivers/net/wireless/ath/ath11k/wmi.c ath11k-log-wow-wake-reason.patch
-apply_unless 'wow_enable_flags' \
-	drivers/net/wireless/ath/ath11k/wmi.c ath11k-wow-enable-flags.patch
-# Qualcomm DRV for Wi-Fi in system sleep (gts9p-drv, all off by default):
-# MHI fast suspend, ath11k keeping the chip in D0, and the link handed to
-# the ADSP's pcie_drv service; the chip's MSIs armed for wakeup (ITS LPIs
-# accept enable_irq_wake).
+# Wi-Fi kept associated in system sleep with Qualcomm DRV (off by default:
+# ath11k.drv_sleep and pcie_qcom.drv_in_suspend, set by gts9p-wifi-sleep):
+# MHI fast suspend; ath11k with cnss2's host capabilities, WoW in D0 and its
+# wake MSI armed (ITS LPIs accept enable_irq_wake); the link handed to the
+# ADSP's pcie_drv service.
 apply_unless 'mhi_pm_fast_suspend' \
 	include/linux/mhi.h mhi-fast-suspend.patch
-apply_unless 'mhi_fast_suspended' \
-	drivers/net/wireless/ath/ath11k/pci.h ath11k-drv-suspend.patch
+apply_unless 'drv_sleep_possible' \
+	drivers/net/wireless/ath/ath11k/core.c ath11k-drv-sleep.patch
 apply_unless 'IRQCHIP_SKIP_SET_WAKE' \
 	drivers/irqchip/irq-gic-its-msi-parent.c irqchip-its-msi-wake.patch
 apply_unless 'drv_in_suspend' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv.patch
-apply_unless 'qcom_host_cap' \
-	drivers/net/wireless/ath/ath11k/qmi.c ath11k-qcom-host-cap.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \

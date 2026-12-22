@@ -1,0 +1,350 @@
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2714,6 +2714,44 @@
+ MODULE_PARM_DESC(wow_suspend,
+ 		 "Suspend with the firmware kept running (WoW) instead of powering the chip down (default: off, under test)");
+ 
++/*
++ * Keep Wi-Fi associated through system sleep with Qualcomm DRV: the chip
++ * stays in D0 in WoW with its firmware running, the ADSP keeps the PCIe link
++ * serviceable while the SoC sleeps (CXSD), and the firmware wakes the host
++ * with its wake MSI.  Takes effect from the next firmware start (the host
++ * capabilities); needs WoWLAN triggers and pcie_qcom.drv_in_suspend.
++ */
++static bool drv_sleep;
++module_param(drv_sleep, bool, 0644);
++MODULE_PARM_DESC(drv_sleep,
++		 "Keep Wi-Fi associated in system sleep (Qualcomm DRV, with pcie_qcom.drv_in_suspend); from the next firmware start (default: off)");
++
++bool ath11k_core_drv_sleep_wanted(void)
++{
++	return READ_ONCE(drv_sleep);
++}
++EXPORT_SYMBOL(ath11k_core_drv_sleep_wanted);
++
++/* A DRV sleep needs the firmware started for it and WoWLAN triggers */
++static bool ath11k_core_drv_sleep_possible(struct ath11k_base *ab)
++{
++	struct ath11k *ar = ab->pdevs[0].ar;
++
++	if (!READ_ONCE(drv_sleep) || ab->hif.bus != ATH11K_BUS_PCI)
++		return false;
++	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags) || !ar)
++		return false;
++	if (!ab->fw_qcom_caps) {
++		ath11k_info(ab, "drv sleep from the next firmware start\n");
++		return false;
++	}
++	if (!ar->hw->wiphy->wowlan_config) {
++		ath11k_info(ab, "drv sleep needs wowlan triggers\n");
++		return false;
++	}
++	return true;
++}
++
+ static int ath11k_core_pm_notify(struct notifier_block *nb,
+ 				 unsigned long action, void *nouse)
+ {
+@@ -2722,10 +2760,12 @@
+ 
+ 	switch (action) {
+ 	case PM_SUSPEND_PREPARE:
+-		ab->actual_pm_policy = READ_ONCE(wow_suspend) ?
++		ab->drv_sleep = ath11k_core_drv_sleep_possible(ab);
++		ab->actual_pm_policy = READ_ONCE(wow_suspend) || ab->drv_sleep ?
+ 				       ATH11K_PM_WOW : ab->pm_policy;
+ 		break;
+ 	case PM_HIBERNATION_PREPARE:
++		ab->drv_sleep = false;
+ 		ab->actual_pm_policy = ATH11K_PM_DEFAULT;
+ 		break;
+ 	default:
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -1096,6 +1096,11 @@
+ 
+ 	enum ath11k_pm_policy pm_policy;
+ 	enum ath11k_pm_policy actual_pm_policy;
++	/* DRV sleep (ath11k.drv_sleep): the firmware was started with
++	 * cnss2's host capabilities; this system sleep keeps it associated
++	 */
++	bool fw_qcom_caps;
++	bool drv_sleep;
+ 	struct notifier_block pm_nb;
+ 
+ 	/* must be last */
+@@ -1379,4 +1384,6 @@
+ 
+ void ath11k_core_pm_notifier_unregister(struct ath11k_base *ab);
+ 
++bool ath11k_core_drv_sleep_wanted(void);
++
+ #endif /* _CORE_H_ */
+--- a/drivers/net/wireless/ath/ath11k/mhi.c
++++ b/drivers/net/wireless/ath/ath11k/mhi.c
+@@ -466,11 +466,29 @@
+ 	mhi_unprepare_after_power_down(ab_pci->mhi_ctrl);
+ }
+ 
++/*
++ * DRV sleep (ath11k.drv_sleep): the host side of MHI is suspended only (fast
++ * suspend, as Android's cnss2 does with DRV); the chip keeps running in
++ * M0/M2 in D0 with the link in L1ss, and the ADSP keeps the link serviceable
++ * while the SoC sleeps (pcie_qcom.drv_in_suspend).  This firmware pages from
++ * host memory, so the link must stay usable.
++ */
+ int ath11k_mhi_suspend(struct ath11k_pci *ab_pci)
+ {
+ 	struct ath11k_base *ab = ab_pci->ab;
+ 	int ret;
+ 
++	if (ab->drv_sleep) {
++		ret = mhi_pm_fast_suspend(ab_pci->mhi_ctrl);
++		if (ret) {
++			ath11k_warn(ab, "failed to fast suspend mhi: %d", ret);
++			return ret;
++		}
++		ab_pci->mhi_fast_suspended = true;
++		ath11k_info(ab, "mhi fast suspended for DRV\n");
++		return 0;
++	}
++
+ 	ret = mhi_pm_suspend(ab_pci->mhi_ctrl);
+ 	if (ret) {
+ 		ath11k_warn(ab, "failed to suspend mhi: %d", ret);
+@@ -485,6 +503,14 @@
+ 	struct ath11k_base *ab = ab_pci->ab;
+ 	int ret;
+ 
++	if (ab_pci->mhi_fast_suspended) {
++		ab_pci->mhi_fast_suspended = false;
++		ret = mhi_pm_fast_resume(ab_pci->mhi_ctrl);
++		if (ret)
++			ath11k_warn(ab, "failed to fast resume mhi: %d", ret);
++		return ret;
++	}
++
+ 	/* Do force MHI resume as some devices like QCA6390, WCN6855
+ 	 * are not in M3 state but they are functional. So just ignore
+ 	 * the MHI state while resuming.
+--- a/drivers/net/wireless/ath/ath11k/pci.c
++++ b/drivers/net/wireless/ath/ath11k/pci.c
+@@ -7,6 +7,7 @@
+ #include <linux/module.h>
+ #include <linux/msi.h>
+ #include <linux/pci.h>
++#include <linux/interrupt.h>
+ #include <linux/of.h>
+ #include <linux/time.h>
+ #include <linux/vmalloc.h>
+@@ -1280,6 +1281,69 @@
+ 	return ret;
+ }
+ 
++/*
++ * DRV: with the link kept up the chip wakes the host by MSI, not WAKE#.
++ * Arm the chip's MSI vectors as wakeup interrupts for the sleep.
++ */
++static irqreturn_t ath11k_pci_drv_wake_handler(int irq, void *data)
++{
++	struct ath11k_base *ab = data;
++
++	ath11k_dbg(ab, ATH11K_DBG_PCI, "wake msi\n");
++	return IRQ_HANDLED;
++}
++
++static void ath11k_pci_drv_wake_arm(struct ath11k_base *ab)
++{
++	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
++	struct pci_dev *pdev = ab_pci->pdev;
++	int i, irq, ret;
++
++	ab_pci->drv_wake_armed = 0;
++
++	/* The firmware's wake MSI (given in the QMI host capabilities) has
++	 * no handler in ath11k; take it so it can wake the system.
++	 */
++	if (!ab_pci->drv_wake_irq) {
++		u32 data, base;
++		int num;
++
++		if (!ath11k_pcic_get_user_msi_assignment(ab, "WAKE", &num, &data,
++							 &base)) {
++			irq = pci_irq_vector(pdev, base);
++			if (irq >= 0 && !request_irq(irq, ath11k_pci_drv_wake_handler,
++						     0, "ath11k_wake", ab))
++				ab_pci->drv_wake_irq = irq;
++		}
++	}
++
++	for (i = 0; i < 32; i++) {
++		irq = pci_irq_vector(pdev, i);
++		if (irq < 0)
++			break;
++		if (!irq_has_action(irq))
++			continue;
++		ret = enable_irq_wake(irq);
++		if (ret) {
++			ath11k_warn(ab, "DRV: no wakeup on MSI %d (irq %d): %d\n",
++				    i, irq, ret);
++			continue;
++		}
++		ab_pci->drv_wake_armed |= BIT(i);
++	}
++}
++
++static void ath11k_pci_drv_wake_disarm(struct ath11k_base *ab)
++{
++	struct ath11k_pci *ab_pci = ath11k_pci_priv(ab);
++	unsigned long armed = ab_pci->drv_wake_armed;
++	int i;
++
++	for_each_set_bit(i, &armed, 32)
++		disable_irq_wake(pci_irq_vector(ab_pci->pdev, i));
++	ab_pci->drv_wake_armed = 0;
++}
++
+ static __maybe_unused int ath11k_pci_pm_suspend_late(struct device *dev)
+ {
+ 	struct ath11k_base *ab = dev_get_drvdata(dev);
+@@ -1289,6 +1353,14 @@
+ 	if (ret)
+ 		ath11k_warn(ab, "failed to late suspend core: %d\n", ret);
+ 
++	/* DRV: saved here, the PCI core leaves the chip (and its root port)
++	 * in D0 instead of D3hot; the link stays in L1ss.
++	 */
++	if (ath11k_pci_priv(ab)->mhi_fast_suspended) {
++		pci_save_state(to_pci_dev(dev));
++		ath11k_pci_drv_wake_arm(ab);
++	}
++
+ 	/* Similar to ath11k_pci_pm_suspend(), we return success here
+ 	 * even error happens, to allow system suspend/hibernation survive.
+ 	 */
+@@ -1300,6 +1372,8 @@
+ 	struct ath11k_base *ab = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	ath11k_pci_drv_wake_disarm(ab);
++
+ 	ret = ath11k_core_resume_early(ab);
+ 	if (ret)
+ 		ath11k_warn(ab, "failed to early resume core: %d\n", ret);
+--- a/drivers/net/wireless/ath/ath11k/pci.h
++++ b/drivers/net/wireless/ath/ath11k/pci.h
+@@ -74,6 +74,12 @@
+ 	unsigned long flags;
+ 	u16 link_ctl;
+ 	u64 dma_mask;
++	/* MHI fast-suspended for DRV: the chip stays in D0, link in L1ss */
++	bool mhi_fast_suspended;
++	/* MSI vectors armed as wakeup interrupts for a DRV sleep */
++	u32 drv_wake_armed;
++	/* the firmware's wake MSI, requested at the first DRV sleep */
++	int drv_wake_irq;
+ };
+ 
+ static inline struct ath11k_pci *ath11k_pci_priv(struct ath11k_base *ab)
+--- a/drivers/net/wireless/ath/ath11k/qmi.c
++++ b/drivers/net/wireless/ath/ath11k/qmi.c
+@@ -275,6 +275,24 @@
+ 					   mem_cfg_mode),
+ 	},
+ 	{
++		.data_type	= QMI_OPT_FLAG,
++		.elem_len	= 1,
++		.elem_size	= sizeof(u8),
++		.array_type	= NO_ARRAY,
++		.tlv_type	= 0x27,
++		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
++					   feature_list_valid),
++	},
++	{
++		.data_type	= QMI_UNSIGNED_8_BYTE,
++		.elem_len	= 1,
++		.elem_size	= sizeof(u64),
++		.array_type	= NO_ARRAY,
++		.tlv_type	= 0x27,
++		.offset		= offsetof(struct qmi_wlanfw_host_cap_req_msg_v01,
++					   feature_list),
++	},
++	{
+ 		.data_type	= QMI_EOTI,
+ 		.array_type	= NO_ARRAY,
+ 		.tlv_type	= QMI_COMMON_TLV_TYPE,
+@@ -1710,6 +1728,8 @@
+ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
+ {
+ 	struct qmi_wlanfw_host_cap_req_msg_v01 req;
++	u32 wake_data = 0, wake_base;
++	int wake_vectors;
+ 	struct qmi_wlanfw_host_cap_resp_msg_v01 resp;
+ 	struct qmi_txn txn;
+ 	int ret = 0;
+@@ -1739,6 +1759,31 @@
+ 	req.cal_done_valid = 1;
+ 	req.cal_done = ab->qmi.cal_done;
+ 
++	/*
++	 * As Qualcomm's cnss2 on a Qualcomm SoC with DRV (One UI on the Galaxy
++	 * Tab S9+): no nm_modem bits (not a non-Qualcomm host, external sleep
++	 * clock, no PCIe global reset or PME in D3cold) and the feature list
++	 * with CNSS_DRV_SUPPORT (bit 1), for a DRV sleep (ath11k.drv_sleep).
++	 */
++	ab->fw_qcom_caps = ath11k_core_drv_sleep_wanted() &&
++			   ab->hif.bus == ATH11K_BUS_PCI;
++	if (ab->fw_qcom_caps) {
++		req.feature_list_valid = 1;
++		req.feature_list = BIT_ULL(1);
++		/* The MSI the firmware raises to wake the host from WoW while
++		 * the link stays up (cnss2's "WAKE" vector).
++		 */
++		if (!ath11k_get_user_msi_vector(ab, "WAKE", &wake_vectors,
++						&wake_data, &wake_base) &&
++		    wake_data) {
++			req.wake_msi_valid = 1;
++			req.wake_msi = wake_data;
++		}
++		ath11k_info(ab, "qmi host cap as a Qualcomm host with DRV (wake msi %u)\n",
++			    req.wake_msi);
++		goto send;
++	}
++
+ 	if (ab->hw_params.internal_sleep_clock) {
+ 		req.nm_modem_valid = 1;
+ 
+@@ -1758,6 +1803,7 @@
+ 
+ 	req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
+ 
++send:
+ 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
+ 
+ 	ret = qmi_txn_init(&ab->qmi.handle, &txn,
+--- a/drivers/net/wireless/ath/ath11k/qmi.h
++++ b/drivers/net/wireless/ath/ath11k/qmi.h
+@@ -186,6 +186,9 @@
+ 	u32 mem_bucket;
+ 	u8 mem_cfg_mode_valid;
+ 	u8 mem_cfg_mode;
++	/* TLVs 0x1D-0x26 not sent */
++	u8 feature_list_valid;
++	u64 feature_list;
+ };
+ 
+ struct qmi_wlanfw_host_cap_resp_msg_v01 {
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -9401,7 +9401,10 @@
+ 
+ 	cmd->enable = 1;
+ 	cmd->pause_iface_config = WOW_IFACE_PAUSE_ENABLED;
+-	ath11k_dbg(ar->ab, ATH11K_DBG_WMI, "tlv wow enable\n");
++	/* DRV sleep: WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP and _SYSTEM_SUSPEND_WOW */
++	if (ar->ab->drv_sleep)
++		cmd->flags = BIT(4) | BIT(5);
++	ath11k_dbg(ar->ab, ATH11K_DBG_WMI, "tlv wow enable flags %#x\n", cmd->flags);
+ 
+ 	ret = ath11k_wmi_cmd_send(ar->wmi, skb, WMI_WOW_ENABLE_CMDID);
+ 	if (ret) {

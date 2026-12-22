@@ -9,17 +9,16 @@
  
  #include "../../pci.h"
  #include "../pci-host-common.h"
-@@ -293,6 +295,9 @@
+@@ -293,6 +295,8 @@
  	struct list_head ports;
  	struct gpio_desc *reset;
  	bool use_pm_opp;
 +	bool drv_active;	/* link handed to the ADSP (DRV) for sleep */
-+	unsigned int drv_release;
 +	bool drv_l1ss;
  };
  
  #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
-@@ -2228,6 +2233,381 @@
+@@ -2228,6 +2232,297 @@
  	return ret;
  }
  
@@ -30,8 +29,9 @@
 + * firmware still reaches host memory.  The protocol is the one of
 + * Qualcomm's pci-msm (glink channel "pcie_drv" on the ADSP): a command per
 + * message, acknowledged with the same sequence number.  The endpoint driver
-+ * must leave the device in D0 with its firmware running (ath11k_pci
-+ * drv_suspend).  The endpoint wakes the host through WAKE#.
++ * must leave the device in D0 with its firmware running (ath11k.drv_sleep);
++ * it wakes the host with an MSI.  The host drops its controller and PHY
++ * clock and its interconnect votes; L1ss sleep and the aux clock as One UI.
 + */
 +#define QCOM_PCIE_DRV_CMD_ENABLE		0xc0000000
 +#define QCOM_PCIE_DRV_CMD_DISABLE		0xc0000001
@@ -46,13 +46,10 @@
 +#define PARF_CLKREQ_IN_VALUE			BIT(3)
 +#define PARF_SYS_CTRL_AUX_CORE_CLK_SYNC		BIT(3)
 +#define PARF_PM_STTS				0x24
-+/* DBI: the aux clock frequency (MHz) the L1ss timers run on; One UI: 20 */
++/* DBI: the aux clock frequency (MHz) the L1ss timers run on */
 +#define PCIE_DBI_AUX_CLK_FREQ			0xb40
-+
-+static unsigned int drv_aux_clk_mhz = 20;
-+module_param(drv_aux_clk_mhz, uint, 0644);
-+MODULE_PARM_DESC(drv_aux_clk_mhz,
-+		 "Aux clock frequency programmed for L1ss before DRV, MHz; 0: leave (default: 20, as One UI)");
++#define QCOM_PCIE_DRV_AUX_CLK_MHZ		20
++#define QCOM_PCIE_DRV_L1SS_TIMEOUT_MS		5
 +
 +struct qcom_pcie_drv_hdr {
 +	__le16 major_ver;
@@ -85,18 +82,7 @@
 +static bool drv_in_suspend;
 +module_param(drv_in_suspend, bool, 0644);
 +MODULE_PARM_DESC(drv_in_suspend,
-+		 "Hand a link that stays up in system sleep to the ADSP (Qualcomm DRV) (default: off, under test)");
-+
-+/* bit 0: controller clocks, 1: PHY clocks, 2: PHY supplies, 3: interconnect/OPP */
-+static unsigned int drv_release = 0xb;
-+module_param(drv_release, uint, 0644);
-+MODULE_PARM_DESC(drv_release,
-+		 "Host votes dropped under DRV: 1 controller clocks, 2 PHY clocks, 4 PHY supplies, 8 interconnect and OPP (default: 0xb)");
-+
-+static unsigned int drv_l1ss_timeout_ms = 5;
-+module_param(drv_l1ss_timeout_ms, uint, 0644);
-+MODULE_PARM_DESC(drv_l1ss_timeout_ms,
-+		 "L1ss sleep timeout given to the ADSP, ms; 0: no L1ss sleep (default: 5, as One UI)");
++		 "Hand a link that stays up in system sleep to the ADSP (Qualcomm DRV), with ath11k.drv_sleep (default: off)");
 +
 +static int __qcom_pcie_drv_send(struct device *dev, u32 dev_id, u32 cmd, u32 arg)
 +{
@@ -158,16 +144,10 @@
 +				    cmd, arg);
 +}
 +
-+/* Debug: send one command now (drv_debug_dev, drv_debug_arg), log the answer. */
-+static unsigned int drv_debug_dev;
-+module_param(drv_debug_dev, uint, 0644);
-+static unsigned int drv_debug_arg;
-+module_param(drv_debug_arg, uint, 0644);
-+
 +static void qcom_pcie_drv_dump(struct qcom_pcie *pcie, const char *when)
 +{
-+	dev_info(pcie->pci->dev,
-+		 "DRV %s: LTSSM %#x, link %s, CLKREQ override %#x, SYS_CTRL %#x, PM_CTRL %#x, PM_STTS %#x, aux clk %u\n",
++	dev_dbg(pcie->pci->dev,
++		"DRV %s: LTSSM %#x, link %s, CLKREQ override %#x, SYS_CTRL %#x, PM_CTRL %#x, PM_STTS %#x, aux clk %u\n",
 +		 when, readl(pcie->parf + PARF_LTSSM) & 0x3f,
 +		 dw_pcie_link_up(pcie->pci) ? "up" : "down",
 +		 readl(pcie->parf + PARF_CLKREQ_OVERRIDE),
@@ -179,14 +159,11 @@
 +/* What pci-msm programs for L1ss that mainline does not (refclk really off under DRV) */
 +static void qcom_pcie_drv_link_prep(struct qcom_pcie *pcie)
 +{
-+	unsigned int mhz = READ_ONCE(drv_aux_clk_mhz);
 +	u32 val;
 +
-+	if (mhz) {
-+		dw_pcie_dbi_ro_wr_en(pcie->pci);
-+		dw_pcie_writel_dbi(pcie->pci, PCIE_DBI_AUX_CLK_FREQ, mhz);
-+		dw_pcie_dbi_ro_wr_dis(pcie->pci);
-+	}
++	dw_pcie_dbi_ro_wr_en(pcie->pci);
++	dw_pcie_writel_dbi(pcie->pci, PCIE_DBI_AUX_CLK_FREQ, QCOM_PCIE_DRV_AUX_CLK_MHZ);
++	dw_pcie_dbi_ro_wr_dis(pcie->pci);
 +	val = readl(pcie->parf + PARF_SYS_CTRL);
 +	writel(val & ~PARF_SYS_CTRL_AUX_CORE_CLK_SYNC, pcie->parf + PARF_SYS_CTRL);
 +}
@@ -199,53 +176,6 @@
 +		writel(val & ~(PARF_CLKREQ_IN_ENABLE | PARF_CLKREQ_IN_VALUE),
 +		       pcie->parf + PARF_CLKREQ_OVERRIDE);
 +}
-+
-+/* Debug values below 0xc0000000 (RC 0): 1 dump, 2 clear CLKREQ override, 3 L1ss prep */
-+static int qcom_pcie_drv_debug_local(u32 cmd)
-+{
-+	struct device *dev;
-+	struct qcom_pcie *pcie;
-+
-+	dev = bus_find_device_by_name(&platform_bus_type, NULL, "1c00000.pcie");
-+	if (!dev)
-+		return -ENODEV;
-+	pcie = dev_get_drvdata(dev);
-+	if (pcie && cmd == 2)
-+		qcom_pcie_drv_clear_clkreq_override(pcie);
-+	if (pcie && cmd == 3)
-+		qcom_pcie_drv_link_prep(pcie);
-+	if (pcie)
-+		qcom_pcie_drv_dump(pcie, cmd == 2 ? "debug (override cleared)" :
-+				   cmd == 3 ? "debug (link prepared)" : "debug");
-+	put_device(dev);
-+	return pcie ? 0 : -ENODEV;
-+}
-+
-+static int qcom_pcie_drv_debug_set(const char *val, const struct kernel_param *kp)
-+{
-+	struct rpmsg_device *rpdev;
-+	u32 cmd;
-+	int ret;
-+
-+	ret = kstrtou32(val, 0, &cmd);
-+	if (ret)
-+		return ret;
-+	if (cmd < 0xc0000000)
-+		return qcom_pcie_drv_debug_local(cmd);
-+	rpdev = READ_ONCE(qcom_pcie_drv.rpdev);
-+	if (!rpdev)
-+		return -ENODEV;
-+	ret = __qcom_pcie_drv_send(&rpdev->dev, drv_debug_dev, cmd, drv_debug_arg);
-+	dev_info(&rpdev->dev, "DRV debug: command %#x dev %u arg %u: %d (status %u)\n",
-+		 cmd, drv_debug_dev, drv_debug_arg, ret, qcom_pcie_drv.status);
-+	return 0;
-+}
-+
-+static const struct kernel_param_ops qcom_pcie_drv_debug_ops = {
-+	.set = qcom_pcie_drv_debug_set,
-+};
-+module_param_cb(drv_debug_cmd, &qcom_pcie_drv_debug_ops, NULL, 0200);
-+MODULE_PARM_DESC(drv_debug_cmd, "Debug: send a DRV command to the ADSP now");
 +
 +static int qcom_pcie_drv_rpmsg_cb(struct rpmsg_device *rpdev, void *data, int len,
 +				  void *priv, u32 src)
@@ -313,7 +243,7 @@
 +	return pcie->cfg->ops->get_resources == qcom_pcie_get_resources_2_7_0;
 +}
 +
-+static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend, bool vregs)
++static void qcom_pcie_drv_phys(struct qcom_pcie *pcie, bool suspend)
 +{
 +	struct qcom_pcie_port *port;
 +
@@ -321,9 +251,9 @@
 +		if (!port->phy)
 +			continue;
 +		if (suspend)
-+			qcom_qmp_pcie_drv_suspend(port->phy, vregs);
++			qcom_qmp_pcie_drv_suspend(port->phy);
 +		else
-+			qcom_qmp_pcie_drv_resume(port->phy, vregs);
++			qcom_qmp_pcie_drv_resume(port->phy);
 +	}
 +}
 +
@@ -331,7 +261,6 @@
 +{
 +	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
 +	struct device *dev = pcie->pci->dev;
-+	unsigned int release = READ_ONCE(drv_release);
 +	int ret;
 +
 +	qcom_pcie_drv_link_prep(pcie);
@@ -340,27 +269,19 @@
 +	if (ret)
 +		return ret;
 +
-+	if (release & BIT(0))
-+		clk_bulk_disable_unprepare(res->num_clks, res->clks);
-+	if (release & (BIT(1) | BIT(2)))
-+		qcom_pcie_drv_phys(pcie, true, release & BIT(2));
-+	if (release & BIT(3)) {
-+		icc_disable(pcie->icc_mem);
-+		icc_disable(pcie->icc_cpu);
-+		if (pcie->use_pm_opp)
-+			dev_pm_opp_set_opp(dev, NULL);
-+	}
++	clk_bulk_disable_unprepare(res->num_clks, res->clks);
++	qcom_pcie_drv_phys(pcie, true);
++	icc_disable(pcie->icc_mem);
++	icc_disable(pcie->icc_cpu);
++	if (pcie->use_pm_opp)
++		dev_pm_opp_set_opp(dev, NULL);
 +	pcie->drv_active = true;
-+	pcie->drv_release = release;
 +
-+	pcie->drv_l1ss = false;
-+	if (READ_ONCE(drv_l1ss_timeout_ms)) {
-+		ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE_L1SS_SLEEP,
-+					 READ_ONCE(drv_l1ss_timeout_ms));
-+		pcie->drv_l1ss = !ret;
-+	}
-+	dev_info(dev, "DRV: link handed to the ADSP for sleep (release %#x, L1ss sleep %s)\n",
-+		 release, pcie->drv_l1ss ? "on" : "off");
++	ret = qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_ENABLE_L1SS_SLEEP,
++				 QCOM_PCIE_DRV_L1SS_TIMEOUT_MS);
++	pcie->drv_l1ss = !ret;
++	dev_info(dev, "DRV: link handed to the ADSP for sleep%s\n",
++		 pcie->drv_l1ss ? "" : " (no L1ss sleep)");
 +	return 0;
 +}
 +
@@ -368,25 +289,19 @@
 +{
 +	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
 +	struct device *dev = pcie->pci->dev;
-+	unsigned int release = pcie->drv_release;
 +	int ret;
 +
 +	if (pcie->drv_l1ss)
 +		qcom_pcie_drv_send(pcie, QCOM_PCIE_DRV_CMD_DISABLE_L1SS_SLEEP, 0);
 +
-+	if (release & BIT(3)) {
-+		if (pcie->use_pm_opp)
-+			qcom_pcie_set_max_opp(dev);
-+		icc_enable(pcie->icc_cpu);
-+		icc_enable(pcie->icc_mem);
-+	}
-+	if (release & (BIT(1) | BIT(2)))
-+		qcom_pcie_drv_phys(pcie, false, release & BIT(2));
-+	if (release & BIT(0)) {
-+		ret = clk_bulk_prepare_enable(res->num_clks, res->clks);
-+		if (ret)
-+			dev_err(dev, "DRV: failed to enable clocks: %d\n", ret);
-+	}
++	if (pcie->use_pm_opp)
++		qcom_pcie_set_max_opp(dev);
++	icc_enable(pcie->icc_cpu);
++	icc_enable(pcie->icc_mem);
++	qcom_pcie_drv_phys(pcie, false);
++	ret = clk_bulk_prepare_enable(res->num_clks, res->clks);
++	if (ret)
++		dev_err(dev, "DRV: failed to enable clocks: %d\n", ret);
 +
 +	qcom_pcie_drv_dump(pcie, "resume");
 +	qcom_pcie_drv_clear_clkreq_override(pcie);
@@ -401,7 +316,7 @@
  static int qcom_pcie_suspend_noirq(struct device *dev)
  {
  	struct qcom_pcie *pcie;
-@@ -2241,6 +2621,11 @@
+@@ -2241,6 +2536,11 @@
  	if (ret)
  		return ret;
  
@@ -413,7 +328,7 @@
  	if (pcie->pci->suspended) {
  		ret = icc_disable(pcie->icc_mem);
  		if (ret)
-@@ -2295,6 +2680,12 @@
+@@ -2295,6 +2595,12 @@
  	if (!pcie)
  		return 0;
  
@@ -428,12 +343,12 @@
  			ret = qcom_pcie_set_max_opp(dev);
 --- a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
 +++ b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
-@@ -5103,6 +5103,49 @@
+@@ -5103,6 +5103,42 @@
  	return 0;
  }
  
-+/* DRV: drop the host's clock (and supply) votes with the link kept up. */
-+int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool vregs)
++/* DRV: drop the host's clock votes with the link kept up. */
++int qcom_qmp_pcie_drv_suspend(struct phy *phy)
 +{
 +	struct qmp_pcie *qmp = phy_get_drvdata(phy);
 +	int i;
@@ -442,23 +357,16 @@
 +	for (i = ARRAY_SIZE(qmp_pciephy_clk_l) - 1; i >= 0; i--)
 +		if (strcmp(qmp->clks[i].id, "ref"))
 +			clk_disable_unprepare(qmp->clks[i].clk);
-+	if (vregs && qmp->cfg->num_vregs)
-+		regulator_bulk_disable(qmp->cfg->num_vregs, qmp->vregs);
 +
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(qcom_qmp_pcie_drv_suspend);
 +
-+int qcom_qmp_pcie_drv_resume(struct phy *phy, bool vregs)
++int qcom_qmp_pcie_drv_resume(struct phy *phy)
 +{
 +	struct qmp_pcie *qmp = phy_get_drvdata(phy);
 +	int i, ret;
 +
-+	if (vregs && qmp->cfg->num_vregs) {
-+		ret = regulator_bulk_enable(qmp->cfg->num_vregs, qmp->vregs);
-+		if (ret)
-+			dev_err(qmp->dev, "DRV: failed to enable supplies: %d\n", ret);
-+	}
 +	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
 +		if (!strcmp(qmp->clks[i].id, "ref"))
 +			continue;
@@ -485,8 +393,8 @@
 +/*
 + * Qualcomm DRV: while the ADSP keeps a PCIe link in L1ss through system
 + * sleep, the host drops its own votes on the QMP PHY's clocks (all but the
-+ * refclk enable, which Qualcomm marks "suppressible") and, optionally, its
-+ * supplies, without resetting the PHY.
++ * refclk enable, which Qualcomm marks "suppressible"), without resetting
++ * the PHY.
 + */
 +#ifndef __PHY_QCOM_QMP_PCIE_DRV_H
 +#define __PHY_QCOM_QMP_PCIE_DRV_H
@@ -494,11 +402,11 @@
 +struct phy;
 +
 +#if IS_BUILTIN(CONFIG_PHY_QCOM_QMP_PCIE)
-+int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool vregs);
-+int qcom_qmp_pcie_drv_resume(struct phy *phy, bool vregs);
++int qcom_qmp_pcie_drv_suspend(struct phy *phy);
++int qcom_qmp_pcie_drv_resume(struct phy *phy);
 +#else
-+static inline int qcom_qmp_pcie_drv_suspend(struct phy *phy, bool vregs) { return -EOPNOTSUPP; }
-+static inline int qcom_qmp_pcie_drv_resume(struct phy *phy, bool vregs) { return -EOPNOTSUPP; }
++static inline int qcom_qmp_pcie_drv_suspend(struct phy *phy) { return -EOPNOTSUPP; }
++static inline int qcom_qmp_pcie_drv_resume(struct phy *phy) { return -EOPNOTSUPP; }
 +#endif
 +
 +#endif
