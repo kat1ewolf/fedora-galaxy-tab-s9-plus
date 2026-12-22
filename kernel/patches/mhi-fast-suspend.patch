@@ -1,6 +1,6 @@
 --- a/drivers/bus/mhi/host/pm.c
 +++ b/drivers/bus/mhi/host/pm.c
-@@ -1022,6 +1022,142 @@
+@@ -1022,6 +1022,144 @@
  }
  EXPORT_SYMBOL_GPL(mhi_pm_resume);
  
@@ -40,6 +40,7 @@
 +	}
 +
 +	mhi_cntrl->fast_saved_pm_state = mhi_cntrl->pm_state;
++	mhi_cntrl->fast_suspended = true;
 +	mhi_cntrl->fast_saved_dev_state = mhi_cntrl->dev_state;
 +
 +	/* the device may be in M2 but the host is not allowed to stay there */
@@ -114,6 +115,7 @@
 +	}
 +
 +	mhi_cntrl->pm_state = mhi_cntrl->fast_saved_pm_state;
++	mhi_cntrl->fast_suspended = false;
 +	mhi_cntrl->dev_state = mhi_cntrl->fast_saved_dev_state;
 +
 +	write_unlock_irq(&mhi_cntrl->pm_lock);
@@ -145,17 +147,18 @@
  	return __mhi_pm_resume(mhi_cntrl, true);
 --- a/include/linux/mhi.h
 +++ b/include/linux/mhi.h
-@@ -429,6 +429,9 @@
+@@ -429,6 +429,10 @@
  	atomic_t dev_wake;
  	atomic_t pending_pkts;
  	u32 M0, M2, M3;
 +	/* Fast suspend (DRV): states the host left, restored at fast resume */
 +	u32 fast_saved_pm_state;
 +	enum mhi_state fast_saved_dev_state;
++	bool fast_suspended;	/* host side suspended only (fast suspend) */
  	struct list_head transition_list;
  	spinlock_t transition_lock;
  	spinlock_t wlock;
-@@ -687,6 +690,26 @@
+@@ -687,6 +691,26 @@
  int mhi_pm_resume_force(struct mhi_controller *mhi_cntrl);
  
  /**
@@ -182,3 +185,31 @@
   * mhi_download_rddm_image - Download ramdump image from device for
   *                           debugging purpose.
   * @mhi_cntrl: MHI controller
+--- a/net/qrtr/mhi.c
++++ b/net/qrtr/mhi.c
+@@ -170,9 +170,11 @@
+ 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
+ 	/*
+ 	 * If the device is in suspend state, then no need for the
+-	 * client driver to unprepare the channels.
++	 * client driver to unprepare the channels.  Nor after a fast
++	 * suspend: the device runs on with its channels (DRV), and the host
++	 * side cannot send channel commands until it resumes.
+ 	 */
+-	if (state == MHI_STATE_M3)
++	if (state == MHI_STATE_M3 || mhi_dev->mhi_cntrl->fast_suspended)
+ 		return 0;
+ 
+ 	mhi_unprepare_from_transfer(mhi_dev);
+@@ -190,9 +192,9 @@
+ 	/*
+ 	 * If the device is in suspend state, we won't unprepare channels
+ 	 * in suspend callback, therefore no need to prepare channels when
+-	 * resume.
++	 * resume.  Likewise after a fast suspend.
+ 	 */
+-	if (state == MHI_STATE_M3)
++	if (state == MHI_STATE_M3 || mhi_dev->mhi_cntrl->fast_suspended)
+ 		return 0;
+ 
+ 	rc = mhi_prepare_for_transfer(mhi_dev);
