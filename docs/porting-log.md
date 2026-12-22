@@ -3829,3 +3829,20 @@ Results on 908 (`ath11k.qcom_host_cap=1`, WoW flags 0x30, fast suspend,
 
 Tablet restored to defaults afterwards (switches off, no modprobe option,
 hook and connection as packaged).
+
+Later the same day (909, switches on by hand; `claude-drv-arm` and
+`work/drv/drv-magic-test.sh` drive the tests):
+- With USB connected, every magic packet woke the tablet within ~1 s
+  (wake IRQ `ath11k_wake`), for `drv_release` 0, 0x1, 0x2, 0x8 and 0xb,
+  with and without the power-collapse vote, and at 20/40/60/90 s into the
+  sleep (8 of 8). The earlier miss did not come back; the "APSS-off blocks
+  the LPI" reading above was wrong.
+- Without USB (tests over ssh, Wi-Fi stays associated through the sleep):
+  - 300 s DRV sleep, no packet: CXSD ~300 s and AOSD ~299 s of it (2 CXSD
+    entries, 40 APSS sleeps); link handed back up, no ADSP crash.
+  - Magic packet 150 s into a 300 s DRV sleep: woke ~3 s after the packet,
+    out of CXSD (wake IRQ `ath11k_wake`, reason 10 RECV_MAGIC_PATTERN).
+  - 600 s each: DRV sleep CXSD 601 s, AOSD 598 s; plain sleep (Wi-Fi down,
+    as packaged) CXSD 600 s, AOSD 0 s. The gauge has no charge counter and
+    `current_avg` read at resume is dominated by the resume, so the battery
+    cost needs a long (overnight) capacity comparison.
