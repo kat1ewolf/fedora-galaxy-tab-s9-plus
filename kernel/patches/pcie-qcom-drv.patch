@@ -19,7 +19,7 @@
  };
  
  #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
-@@ -2228,6 +2233,374 @@
+@@ -2228,6 +2233,381 @@
  	return ret;
  }
  
@@ -144,10 +144,17 @@
 +	return ret;
 +}
 +
++/*
++ * The ADSP's device index (Qualcomm's rc_idx, 0 or 1) is the PCI domain.
++ * Not bridge->domain_nr: it stays PCI_DOMAIN_NR_NOT_SET (-1) unless the DT
++ * has linux,pci-domain, and the ADSP dies on an index above 1.
++ */
 +static int qcom_pcie_drv_send(struct qcom_pcie *pcie, u32 cmd, u32 arg)
 +{
++	struct pci_host_bridge *bridge = pcie->pci->pp.bridge;
++
 +	return __qcom_pcie_drv_send(pcie->pci->dev,
-+				    pcie->pci->pp.bridge ? pcie->pci->pp.bridge->domain_nr : 0,
++				    bridge && bridge->bus ? pci_domain_nr(bridge->bus) : 0,
 +				    cmd, arg);
 +}
 +
@@ -394,7 +401,7 @@
  static int qcom_pcie_suspend_noirq(struct device *dev)
  {
  	struct qcom_pcie *pcie;
-@@ -2241,6 +2614,11 @@
+@@ -2241,6 +2621,11 @@
  	if (ret)
  		return ret;
  
@@ -406,7 +413,7 @@
  	if (pcie->pci->suspended) {
  		ret = icc_disable(pcie->icc_mem);
  		if (ret)
-@@ -2295,6 +2673,12 @@
+@@ -2295,6 +2680,12 @@
  	if (!pcie)
  		return 0;
  
