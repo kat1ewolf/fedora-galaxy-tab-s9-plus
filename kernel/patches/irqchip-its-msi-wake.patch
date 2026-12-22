@@ -1,0 +1,16 @@
+--- a/drivers/irqchip/irq-gic-its-msi-parent.c
++++ b/drivers/irqchip/irq-gic-its-msi-parent.c
+@@ -273,6 +273,13 @@
+ 		 */
+ 		info->ops->msi_prepare = its_pci_msi_prepare;
+ 		info->ops->msi_teardown = its_msi_teardown;
++		/*
++		 * LPIs need no wake setup: an armed one wakes the system
++		 * from s2idle like any interrupt (galaxy-tab-s9: WCN6855
++		 * WoW under Qualcomm DRV).  Without this enable_irq_wake()
++		 * fails with -ENXIO; drivers opt in per vector.
++		 */
++		info->chip->flags |= IRQCHIP_SKIP_SET_WAKE;
+ 		break;
+ 	case DOMAIN_BUS_DEVICE_MSI:
+ 	case DOMAIN_BUS_WIRED_TO_MSI:

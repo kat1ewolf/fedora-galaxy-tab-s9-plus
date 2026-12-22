@@ -240,11 +240,14 @@ apply_unless 'wow_enable_flags' \
 	drivers/net/wireless/ath/ath11k/wmi.c ath11k-wow-enable-flags.patch
 # Qualcomm DRV for Wi-Fi in system sleep (gts9p-drv, all off by default):
 # MHI fast suspend, ath11k keeping the chip in D0, and the link handed to
-# the ADSP's pcie_drv service.
+# the ADSP's pcie_drv service; the chip's MSIs armed for wakeup (ITS LPIs
+# accept enable_irq_wake).
 apply_unless 'mhi_pm_fast_suspend' \
 	include/linux/mhi.h mhi-fast-suspend.patch
 apply_unless 'mhi_fast_suspended' \
 	drivers/net/wireless/ath/ath11k/pci.h ath11k-drv-suspend.patch
+apply_unless 'IRQCHIP_SKIP_SET_WAKE' \
+	drivers/irqchip/irq-gic-its-msi-parent.c irqchip-its-msi-wake.patch
 apply_unless 'drv_in_suspend' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv.patch
 apply_unless 'qcom_host_cap' \

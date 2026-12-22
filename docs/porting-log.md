@@ -3769,3 +3769,63 @@ Not reached yet: a DRV handoff the ADSP accepts in suspend. Candidates: the
 full MHI satellite (the Wi-Fi side as a pciedrv client with its own votes),
 or a precondition visible only in the ADSP's own log. Tablet restored to
 defaults (switches off, no modprobe option, hook and connection as packaged).
+
+## 2026-12-22: Wi-Fi DRV: the ADSP takes the link in sleep (kernels 908-909)
+
+The "Invalid device id devid:0" crash was ours. An ADSP coredump
+(`remoteproc1/coredump` enabled, copied out of devcoredump before its
+5-minute expiry) gave no readable ulog, so the pciedrv code was read
+instead: the split `adsp.mdt`/`adsp.bNN` image squashed into one ELF and
+disassembled with `llvm-objdump --triple=hexagon` (strings in the segment
+at 0xf0107000). `pciedrv_proc_enable_cmd` reads the device index from the
+second payload dword and `ERR_FATAL`s at line 240 when it is above 1; the
+fatal message does not carry the value, so it always prints 0. The sleep
+path sent `bridge->domain_nr`, which stays `PCI_DOMAIN_NR_NOT_SET` (-1)
+without `linux,pci-domain`; the awake debug knob sent 0 explicitly. Fixed
+(the bus's PCI domain).
+
+Also from the disassembly: `pciedrv_core_drvenable` only warns when APPS
+has not voted against ADSP power collapse (cnss2 sends 0xc0000007 after MHI
+power-on and 0xc0000008 at power-off); a failure to turn the link's
+resources on is fatal (line 248).
+
+Results on 908 (`ath11k.qcom_host_cap=1`, WoW flags 0x30, fast suspend,
+`drv_in_suspend`, power-collapse vote sent by hand):
+- 40 s and 120 s sleeps: "link handed to the ADSP for sleep (release 0xb,
+  L1ss sleep on)", the whole sleep, then "link back from the ADSP, link
+  up"; no ADSP crash, Wi-Fi associated after the wake (NetworkManager still
+  deauthenticates and reconnects on wake). CXSD cannot be read with USB
+  connected (adb).
+- Magic packet 40 s into a 120 s sleep: the firmware matched it (wake
+  reason 10 RECV_MAGIC_PATTERN, read at resume) but the tablet slept on to
+  the RTC alarm. With the link up the chip signals by MSI, not WAKE#
+  (GPIO 96 fired once in all runs), and the MSIs are GIC ITS LPIs that
+  suspend_device_irqs() masks; `enable_irq_wake()` on them fails with
+  -ENXIO (no `irq_set_wake`, no `IRQCHIP_SKIP_SET_WAKE`).
+- 909: `irqchip-its-msi-wake` (ITS PCI MSI chips accept wake; drivers opt
+  in per vector) and ath11k arming its MSI vectors for wakeup in the DRV
+  sleep. Still no wake: the firmware has its own wake vector (cnss2's MSI
+  user "WAKE", vector 13 in the same 32-vector layout ath11k uses), which
+  cnss2 gives it in the QMI host capabilities (`wake_msi`, TLV 0x11) and
+  ath11k neither sends nor requests.
+- 909 rebuilt (same version): `ath11k.qcom_host_cap` also sends `wake_msi`
+  ("wake msi 13" in the log) and the DRV sleep requests vector 13
+  (`ath11k_wake`) and arms it. The firmware then raises the wake MSI on the
+  magic packet, but it is delivered only when the RTC alarm wakes the
+  SoC. With every CPU held at WFI (cpuidle state1 disabled) the magic
+  packet wakes the tablet within ~2 s (wake IRQ = `ath11k_wake`); with only
+  cpu0 at WFI (CPUs 1-7 power-collapsing, so the cluster and APSS cannot
+  go down) it also wakes. So CPU power collapse is fine; an LPI cannot wake
+  the SoC from the cluster/APSS-off domain states (`cluster-sleep-0` L3
+  off 0x41000044, `cluster-sleep-1` APSS/LLCC off 0x4100c344; stock DT has
+  the same two). The PCIe SPIs (140-148) are not in the PDC map either.
+  The ADSP's CLKREQ# handler only brings the link up (no message to APPS).
+  Open: how One UI gets an MSI through APSS off (Android uses the same
+  states and the same ITS `msi-map`).
+- Never send the power-collapse vote (0xc0000007) twice: the second one is
+  fatal to the ADSP ("pciedrv_core.c:1656 DRVSS PC Already disabled"). DRV
+  works without the vote.
+- CXSD with DRV is still unmeasured: USB (adb) blocks it on its own.
+
+Tablet restored to defaults afterwards (switches off, no modprobe option,
+hook and connection as packaged).
