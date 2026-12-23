@@ -28,6 +28,8 @@
 #include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 
+#include <drm/drm_panel.h>
+
 #define FTS_CMD_READ_ONE_EVENT		0x60
 #define FTS_CMD_READ_ALL_EVENT		0x61
 #define FTS_CMD_CLEAR_ALL_EVENT		0x62
@@ -121,6 +123,11 @@ struct fts_ts {
 	struct input_dev *gestures;
 	struct completion resumed;
 	bool lowpower;
+
+	/* display off while awake, see fts_panel_disabling() */
+	struct drm_panel_follower follower;
+	bool panel_off;
+	bool scan_off;
 };
 
 /* Log every touch-controller event (for low-power mode bring-up). */
@@ -611,6 +618,11 @@ static int fts_suspend(struct device *dev)
 	flush_work(&ts->resume_work);
 	if (ts->powered_off)
 		return 0;
+	if (ts->lowpower) {
+		/* Display off already: stay; the IRQ waits for the resume again. */
+		reinit_completion(&ts->resumed);
+		return 0;
+	}
 	if (READ_ONCE(double_tap_wake)) {
 		/* Contacts in progress end here, as with the power off below. */
 		for (i = 0; i < FTS_MAX_FINGERS; i++) {
@@ -654,14 +666,90 @@ static int fts_resume(struct device *dev)
 {
 	struct fts_ts *ts = dev_get_drvdata(dev);
 
-	if (READ_ONCE(ts->lowpower))
-		fts_leave_lowpower(ts);
+	if (READ_ONCE(ts->lowpower)) {
+		if (ts->panel_off)
+			complete_all(&ts->resumed);	/* display still off: stay */
+		else
+			fts_leave_lowpower(ts);
+	}
 	if (ts->powered_off)
 		schedule_work(&ts->resume_work);
 	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(fts_pm_ops, fts_suspend, fts_resume);
+
+/*
+ * Display off while the system stays awake: without this the controller
+ * kept scanning at full rate behind a dark panel, interrupting ~6 times a
+ * second, which kept its I2C controller (and the XO clock) on.  With
+ * display_lowpower it follows the panel: low-power mode with only the
+ * double tap armed (or scanning stopped when double tap to wake is off)
+ * before the panel turns off, as Android does, and back to normal once it
+ * is on.  Default off, under test.
+ */
+static bool display_lowpower;
+module_param(display_lowpower, bool, 0644);
+MODULE_PARM_DESC(display_lowpower,
+		 "Low-power mode while the display is off (default: off, under test)");
+
+static void fts_end_contacts(struct fts_ts *ts)
+{
+	int i;
+
+	for (i = 0; i < FTS_MAX_FINGERS; i++) {
+		input_mt_slot(ts->input, i);
+		input_mt_report_slot_inactive(ts->input);
+	}
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+}
+
+static int fts_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct fts_ts *ts = container_of(follower, struct fts_ts, follower);
+
+	if (!READ_ONCE(display_lowpower))
+		return 0;
+	flush_work(&ts->resume_work);
+	if (ts->powered_off || ts->lowpower || ts->scan_off)
+		return 0;
+	fts_end_contacts(ts);
+	if (READ_ONCE(double_tap_wake)) {
+		if (fts_enter_lowpower(ts))
+			return 0;
+		/* Awake: the I2C controller is there, the IRQ need not wait. */
+		complete_all(&ts->resumed);
+	} else {
+		if (fts_set_scan(ts, false))
+			return 0;
+		ts->scan_off = true;
+	}
+	ts->panel_off = true;
+	return 0;
+}
+
+static int fts_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct fts_ts *ts = container_of(follower, struct fts_ts, follower);
+
+	if (!ts->panel_off)
+		return 0;
+	ts->panel_off = false;
+	if (ts->lowpower)
+		fts_leave_lowpower(ts);
+	if (ts->scan_off) {
+		ts->scan_off = false;
+		if (fts_set_scan(ts, true))
+			dev_warn(&ts->client->dev, "cannot restart scanning\n");
+	}
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs fts_panel_follower_funcs = {
+	.panel_disabling = fts_panel_disabling,
+	.panel_enabled = fts_panel_enabled,
+};
 
 static int fts_probe(struct i2c_client *client)
 {
@@ -729,6 +817,13 @@ static int fts_probe(struct i2c_client *client)
 					IRQF_ONESHOT, "fts1ba90a", ts);
 	if (ret)
 		return ret;
+
+	if (drm_is_panel_follower(dev)) {
+		ts->follower.funcs = &fts_panel_follower_funcs;
+		ret = devm_drm_panel_add_follower(dev, &ts->follower);
+		if (ret)
+			return dev_err_probe(dev, ret, "cannot follow the panel\n");
+	}
 
 	return input_register_device(ts->input);
 }

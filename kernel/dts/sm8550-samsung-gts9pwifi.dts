@@ -1707,6 +1707,8 @@
 		touchscreen-size-y = <2800>;
 		touchscreen-inverted-x;
 		touchscreen-swapped-x-y;
+		/* follows the panel: low-power mode while it is off (display_lowpower) */
+		panel = <&display_panel>;
 	};
 };
 
@@ -1981,7 +1983,7 @@
 	vdda-supply = <&vreg_l3e_1p2>;
 	status = "okay";
 
-	panel@0 {
+	display_panel: panel@0 {
 		/* GTS9P_ANA38407_AMSA24VU05: same DDIC, rails and GPIOs as the X910. */
 		compatible = "samsung,ana38407-amsa24vu05";
 		reg = <0>;
