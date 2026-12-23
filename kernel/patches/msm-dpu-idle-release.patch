@@ -8,7 +8,7 @@
  
  /**
   * enum dpu_perf_mode - performance tuning mode
-@@ -249,6 +250,46 @@
+@@ -249,6 +250,75 @@
  	return ret;
  }
  
@@ -24,6 +24,35 @@
 +module_param(dpu_idle_release, bool, 0644);
 +MODULE_PARM_DESC(dpu_idle_release,
 +		 "Drop DPU bandwidth and core clock while a command-mode display is idle (default: off, under test)");
++
++/*
++ * The aggregate behind _dpu_core_perf_crtc_update_bus() reads each CRTC's
++ * committed state (new_perf), not cur_perf, so it would vote the idle
++ * CRTC's bandwidth again: vote only for the other enabled CRTCs.
++ */
++static void dpu_core_perf_idle_bus(struct dpu_kms *kms, struct drm_crtc *crtc)
++{
++	enum dpu_crtc_client_type type = dpu_crtc_get_client_type(crtc);
++	struct dpu_crtc_state *cstate;
++	struct drm_crtc *tmp;
++	u64 bw = 0;
++	u32 avg_bw, peak_bw = 0;
++	int i;
++
++	if (!kms->num_paths)
++		return;
++	drm_for_each_crtc(tmp, crtc->dev) {
++		if (tmp == crtc || !tmp->enabled ||
++		    dpu_crtc_get_client_type(tmp) != type)
++			continue;
++		cstate = to_dpu_crtc_state(tmp->state);
++		peak_bw = max(peak_bw, (u32)cstate->new_perf.max_per_pipe_ib);
++		bw += cstate->new_perf.bw_ctl;
++	}
++	avg_bw = div_u64(bw, 1000) / kms->num_paths;
++	for (i = 0; i < kms->num_paths; i++)
++		icc_set_bw(kms->path[i], avg_bw, peak_bw);
++}
 +
 +/* Only command-mode encoders: a video-mode panel fetches every frame. */
 +static bool dpu_core_perf_cmd_only(struct drm_crtc *crtc)
@@ -55,7 +84,7 @@
  /**
   * dpu_core_perf_crtc_release_bw() - request zero bandwidth
   * @crtc: pointer to a crtc
-@@ -270,15 +311,25 @@
+@@ -270,15 +340,29 @@
  	kms = _dpu_crtc_get_kms(crtc);
  	dpu_crtc = to_dpu_crtc(crtc);
  
@@ -76,7 +105,12 @@
  		trace_dpu_cmd_release_bw(crtc->base.id);
  		DRM_DEBUG_ATOMIC("Release BW crtc=%d\n", crtc->base.id);
  		dpu_crtc->cur_perf.bw_ctl = 0;
- 		_dpu_core_perf_crtc_update_bus(kms, crtc);
+-		_dpu_core_perf_crtc_update_bus(kms, crtc);
++		if (READ_ONCE(dpu_idle_release) &&
++		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
++			dpu_core_perf_idle_bus(kms, crtc);
++		else
++			_dpu_core_perf_crtc_update_bus(kms, crtc);
 +		if (READ_ONCE(dpu_idle_release) &&
 +		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
 +			dpu_core_perf_idle_clk(kms, dpu_crtc);
