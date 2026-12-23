@@ -9,18 +9,28 @@ import sys
 import time
 
 CARD = "alsa_card.platform-sound"
+# The card's ALSA sinks are named after it.  A filter in front of one may
+# hide it from clients (the S9+ speaker tuning, hide-parent): its output
+# stream still names it as target.object.
+CARD_SINK_PREFIX = "alsa_output." + CARD[len("alsa_card."):] + "."
 RETRY_DELAYS = (0, 15, 30)
 
 
-def ready(cards, sinks):
-    """Require the board's UCM profile and an output belonging to this card."""
+def ready(cards, sinks, streams=()):
+    """Require the board's UCM profile and an output belonging to this card:
+    one of its sinks, or a stream routed to one that a filter hides."""
     card = next((c for c in cards if c.get("name") == CARD), None)
     if not card or "HiFi" not in card.get("profiles", {}):
         return False
-    return card.get("active_profile") != "off" and any(
+    if card.get("active_profile") == "off":
+        return False
+    return any(
         (s.get("properties", {}).get("device.name") == CARD
          or (s.get("card") is not None and str(s["card"]) == str(card["index"])))
         and s.get("name") != "auto_null" for s in sinks
+    ) or any(
+        str(s.get("properties", {}).get("target.object", "")).startswith(CARD_SINK_PREFIX)
+        for s in streams
     )
 
 
@@ -43,7 +53,8 @@ class Session:
 
     def state(self):
         return (json.loads(self.command("pactl", "-f", "json", "list", "cards")),
-                json.loads(self.command("pactl", "-f", "json", "list", "sinks")))
+                json.loads(self.command("pactl", "-f", "json", "list", "sinks")),
+                json.loads(self.command("pactl", "-f", "json", "list", "sink-inputs")))
 
     def restart(self):
         self.command("systemctl", "--user", "restart", "wireplumber.service")
@@ -100,8 +111,8 @@ def recover(session, *, clock=time.monotonic, sleep=time.sleep, duration=120):
                     # never repeatedly restart a portal that failed to refresh.
                     print("ubuntu-gts9u: realtime portal refresh unavailable",
                           file=sys.stderr, flush=True)
-            cards, sinks = session.state()
-            if ready(cards, sinks):
+            cards, sinks, *streams = session.state()
+            if ready(cards, sinks, streams[0] if streams else ()):
                 print("ubuntu-gts9u: HiFi card and output ready", flush=True)
                 return True
             card = next((c for c in cards if c.get("name") == CARD), None)

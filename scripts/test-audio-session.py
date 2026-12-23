@@ -58,6 +58,23 @@ class Fake:
         return False
 
 
+class HiddenSinkTests(unittest.TestCase):
+    def test_filter_hiding_the_card_sink_counts_as_output(self):
+        # S9+: the speaker tuning hides the ALSA sink (hide-parent); only the
+        # filter's sink is visible, and its output stream targets the card.
+        stream = {"properties": {"node.name": "gts9p-speakers-out",
+                                 "target.object": audio["CARD_SINK_PREFIX"] + "HiFi__Speaker__sink"}}
+        self.assertTrue(audio["ready"]([card()], [{"name": "gts9p-speakers"}], [stream]))
+
+    def test_stream_to_another_sink_does_not_count(self):
+        stream = {"properties": {"target.object": "raop_sink.example"}}
+        self.assertFalse(audio["ready"]([card()], [{"name": "gts9p-speakers"}], [stream]))
+
+    def test_profile_off_is_not_ready(self):
+        stream = {"properties": {"target.object": audio["CARD_SINK_PREFIX"] + "HiFi__Speaker__sink"}}
+        self.assertFalse(audio["ready"]([card(active="off")], [], [stream]))
+
+
 class PortalTests(unittest.TestCase):
     def session(self, *, active=True, cached=0, actual=200000, refreshed=200000):
         session = audio["Session"].__new__(audio["Session"])
