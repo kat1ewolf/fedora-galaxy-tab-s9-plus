@@ -351,8 +351,17 @@ static void ana38407_write_glut(struct ana38407 *ctx,
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x93, 0x20);
 }
 
+/* Test: 0 the level's row, 1 no offsets, 2 the full-brightness row. */
+static int ns_glut;
+module_param(ns_glut, int, 0644);
+MODULE_PARM_DESC(ns_glut, "Test: 60 Hz gamma offsets: 0 per level, 1 none, 2 full brightness's");
+
 static const u8 *ana38407_current_glut_row(struct ana38407 *ctx)
 {
+	if (READ_ONCE(ns_glut) == 1)
+		return NULL;
+	if (READ_ONCE(ns_glut) == 2)
+		return ana38407_glut_row(ctx, ANA38407_MAX_BRIGHTNESS, false);
 	if (ctx->fod_mode)
 		return ana38407_glut_row(ctx, ANA38407_FOD_BRIGHTNESS, true);
 	return ana38407_glut_row(ctx, ctx->user_brightness, false);
