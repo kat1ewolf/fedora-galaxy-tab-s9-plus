@@ -1,9 +1,10 @@
 # Client for the Qualcomm Sensor Core (SSC): the SM-X810's motion and light
 # sensors live in the ADSP, reached over QMI, not as IIO devices.  Not in
-# Fedora.  Patches from packaging/sensors (the Ubuntu port's, unchanged).
+# Fedora.  Patches from packaging/sensors (the Ubuntu port's two, and the
+# gyroscope units fix).
 Name:           libssc
 Version:        0.4.4
-Release:        1.gts9p%{?dist}
+Release:        2.gts9p%{?dist}
 Summary:        Client library for the Qualcomm Sensor Core
 License:        GPL-3.0-or-later
 URL:            https://codeberg.org/DylanVanAssche/libssc
@@ -12,6 +13,8 @@ Source0:        %{url}/archive/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 Patch0:         fix-ssc-sync-wait-busy-loop.patch
 # Samsung firmware names its light sensor stream auto_brightness.
 Patch1:         use-samsung-auto-brightness.patch
+# ssccli printed the gyroscope's rad/s as "m/s".
+Patch2:         fix-gyroscope-units.patch
 
 BuildRequires:  gcc
 BuildRequires:  meson
@@ -26,8 +29,8 @@ BuildRequires:  python3-protobuf
 
 %description
 libssc talks to the Qualcomm Sensor Core in the ADSP over QMI and exposes its
-accelerometer, magnetometer, compass, light and proximity sensors.  Includes
-the ssccli command-line client.
+accelerometer, gyroscope, magnetometer, compass, light and proximity
+sensors.  Includes the ssccli command-line client.
 
 %package devel
 Summary:        Development files for libssc
@@ -73,5 +76,9 @@ sed -i 's/^import ssc_common_pb2 as /from . import ssc_common_pb2 as /' \
 %{_libexecdir}/installed-tests/libssc/
 
 %changelog
+* Wed Dec 23 2026 Galaxy Tab S9+ port - 0.4.4-2.gts9p
+- fix-gyroscope-units.patch: ssccli prints the gyroscope in rad/s (it said
+  m/s) and lists 'gyroscope' in --sensor's help.
+
 * Tue Dec 01 2026 Galaxy Tab S9+ port - 0.4.4-1.gts9p
 - Packaged for the SM-X810 Fedora port with the Ubuntu port's patches.
