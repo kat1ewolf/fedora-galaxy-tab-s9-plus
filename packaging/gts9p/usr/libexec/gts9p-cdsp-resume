@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Start the CDSP again after a sleep (see system-sleep/gts9p-cdsp), once the
+# sensor recovery has replaced the sensor proxy's client.
+set -u
+STATE=/run/gts9p/cdsp-was-running
+[ -e "$STATE" ] || exit 0
+
+# The sensor recovery (Type=simple: "active" while it works) is queued by
+# its own sleep hook at the same moment as this service.
+sleep 3
+waited=0
+while [ "$waited" -lt 120 ]; do
+	case "$(systemctl is-active ubuntu-gts9u-sensors-resume.service 2>/dev/null)" in
+		active|activating|reloading|deactivating) ;;
+		*) break ;;
+	esac
+	sleep 2
+	waited=$((waited + 2))
+done
+sleep 5
+
+for rproc in /sys/class/remoteproc/remoteproc*; do
+	[ "$(cat "$rproc/name" 2>/dev/null)" = cdsp ] || continue
+	[ "$(cat "$rproc/state")" = running ] || echo start > "$rproc/state"
+	echo "gts9p-cdsp-resume: CDSP started again after the sleep"
+done
+rm -f "$STATE"

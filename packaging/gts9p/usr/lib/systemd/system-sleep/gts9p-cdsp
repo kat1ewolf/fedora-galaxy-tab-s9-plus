@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# The CDSP (started on demand) does not get through the wake: shortly after
+# it, the sensor recovery (ubuntu-gts9u-sensors-resume) replaces the sensor
+# proxy's QMI client, and the teardown of its light sensor stream makes the
+# CDSP firmware fail (fatal error "sleep_statsi.c:532"; remoteproc then
+# restarts it).  The same teardown without a sleep does it too, and a CDSP
+# left alone runs on.  So stop a running CDSP before sleep, and start it again
+# once the sensor recovery has finished (gts9p-cdsp-resume.service).
+STATE=/run/gts9p/cdsp-was-running
+
+cdsp() {
+	for rproc in /sys/class/remoteproc/remoteproc*; do
+		[ "$(cat "$rproc/name" 2>/dev/null)" = cdsp ] && { echo "$rproc"; return; }
+	done
+}
+
+case "$1" in
+	pre)
+		systemctl stop gts9p-cdsp-resume.service 2>/dev/null || true
+		rproc=$(cdsp)
+		[ -n "$rproc" ] || exit 0
+		if [ "$(cat "$rproc/state")" = running ]; then
+			mkdir -p /run/gts9p && : > "$STATE"
+			echo stop > "$rproc/state" 2>/dev/null || true
+		fi
+		;;
+	post)
+		[ -e "$STATE" ] && systemctl restart --no-block gts9p-cdsp-resume.service
+		;;
+esac
+exit 0

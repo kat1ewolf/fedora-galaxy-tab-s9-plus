@@ -1,0 +1,8 @@
+[Unit]
+Description=Start the CDSP again after a sleep, once the sensors are back
+ConditionPathExists=/run/gts9p/cdsp-was-running
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gts9p-cdsp-resume
+TimeoutStartSec=180
