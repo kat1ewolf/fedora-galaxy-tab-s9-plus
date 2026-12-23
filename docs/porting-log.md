@@ -3881,3 +3881,30 @@ Later the same day (909, switches on by hand; `claude-drv-arm` and
   same address 25 ms after the wake. Mode turned off again afterwards and
   the test tools removed from the tablet (the claude-sleep-log hook stays
   for the battery comparison).
+
+## 2026-12-22: boot failures, egoptbds.dat, split super, CDSP (kernel 931, gts9p-device 934)
+
+- `ubuntu-gts9u-audio-session` failed on most boots: the S9+ speaker tuning
+  hides the card's sink (WirePlumber `hide-parent`), so no sink of the card
+  was ever visible. A stream routed to one of its ALSA sinks now counts; a
+  card not yet listed and a missing output get 20 s before a WirePlumber
+  rebuild. Now one rebuild at most (the late-UCM case), ready ~2 s later.
+- `var-lib-nfs-rpc_pipefs.mount` failed at every boot: gts9p-kernel ships
+  no NFS modules. A drop-in skips it unless sunrpc exists.
+- `ubuntu-gts9u-panel-coldboot-recover` failed on about half the boots, the
+  panel then dark until the next sleep: the boot-time platform cycle got
+  -EBUSY (a wake event in the device suspend step, or a refusal before any
+  step). Every -EBUSY is retried (up to 5). Three boots: recovered each time,
+  twice after retries.
+- `gts9p-fingerprint` ships this tablet's One UI `egoptbds.dat` as the
+  provisioner's fallback (model data; the X910's works here too).
+- From PR #2 only the split-`super` fix: partitions in several extents are
+  mapped read-only through device-mapper. Its egoptbds.dat import is not
+  needed.
+- PR #6 merged (CDSP node, started on demand). A running CDSP failed ~15 s
+  after every wake (`sleep_statsi.c:532`): the sensor recovery replaces the
+  proxy's QMI client, and the light sensor stream's teardown makes the CDSP
+  firmware fail, with or without a sleep (`ssccli --sensor light`, a proxy
+  stop; 2 of 5 light teardowns, none for the other sensors or for D-Bus
+  claims). `gts9p-cdsp` stops a running CDSP before sleep and
+  `gts9p-cdsp-resume` starts it after the sensor recovery: two clean cycles.
