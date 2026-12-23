@@ -4115,3 +4115,20 @@ its 680 MHz maximum throughout; a heavier GPU load is needed to test it. No
 thermal, throttling, GPU hang or fault messages in the kernel log. Not
 measured: skin temperature; there is no skin limit like Android's thermal
 service.
+
+## 2026-12-23: gyroscope on Galaxy Companion's Sensors page (galaxy-companion 78eda81)
+
+`ssccli --sensor gyroscope` (libssc 0.4.4) streams about 25 readings/s;
+at rest X −0.03, Y −0.01, Z −0.01. ssccli prints "m/s"
+(`libssc-cli.c`: `X=%f Y=%f Z=%f m/s`), but the values are the SSC's
+angular velocity in rad/s. The Sensors page now runs a gyroscope stream
+with the others and lists X/Y/Z and the rotation speed in °/s (0.5 s mean).
+`scripts/test-sensors.py`: 12/12. The page's stream code against the live
+sensor: 102 readings in 4 s, mean 0.71 °/s at rest. The page itself has not
+been opened on the tablet yet (needs the rebuilt galaxy-companion RPM).
+
+iio-sensor-proxy has no gyroscope D-Bus interface (accelerometer, light,
+compass and proximity only), so no desktop application can use it; adding
+one would be an API nothing calls. Android apps through Droidloom would be
+the real consumer; Droidloom is not installed on this tablet, so its sensor
+path was not checked.
