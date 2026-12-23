@@ -22,7 +22,16 @@
  #include <drm/drm_probe_helper.h>
  #include <drm/drm_rect.h>
  #include <drm/drm_vblank.h>
-@@ -967,6 +969,20 @@
+@@ -939,6 +941,8 @@
+ 	 */
+ }
+ 
++static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state);
++
+ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -967,6 +971,20 @@
  		return;
  	}
  
@@ -43,7 +52,7 @@
  	WARN_ON(dpu_crtc->event);
  	spin_lock_irqsave(&dev->event_lock, flags);
  	dpu_crtc->event = crtc->state->event;
-@@ -1169,6 +1185,7 @@
+@@ -1169,6 +1187,7 @@
  
  	/* duplicate base helper */
  	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
@@ -51,7 +60,7 @@
  
  	return &cstate->base;
  }
-@@ -1564,6 +1581,64 @@
+@@ -1564,6 +1583,64 @@
  	return 0;
  }
  
@@ -116,7 +125,7 @@
  static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
  		struct drm_atomic_commit *state)
  {
-@@ -1579,6 +1654,8 @@
+@@ -1579,6 +1656,8 @@
  
  	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
  
