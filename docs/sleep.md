@@ -17,7 +17,7 @@ enough to chase the last parts; work stops here until it is picked up again.
 | Deep sleep (`deep`) | ❌ Off. It hung on the 4th deep sleep of the 2026-11-25 stress test. A Developer setting allows it for debugging |
 | SoC low-power states | ✅ APSS, DDR self-refresh, AOSS sleep and CX collapse for the whole sleep |
 | Battery drain in sleep | 🟡 ~0.6–1.4 %/h (~55–135 mA) depending on the run; was ~1.7 %/h (~165 mA) before S Pen charging and touch were turned off in sleep. Android drains under 0.09 %/h (2026-12-06), at least ten times less |
-| Waking | ✅ Power button and RTC alarms. Bluetooth and Wi-Fi come back after resume |
+| Waking | ✅ Power button and RTC alarms. Bluetooth and Wi-Fi come back after resume. Optional: Wi-Fi kept connected in sleep, woken by a magic packet (below) |
 | Random resets in sleep | ✅ Light sleep: 60 of 60 in the stress test, no reset since the UART fix. ❌ Deep sleep hung on the 4th try |
 | Measuring sleep drain | ❌ The battery gauge cannot measure it; only whole nights give a usable number |
 
@@ -488,6 +488,39 @@ re-enumerating after the xHCI reset (root hub 0.13 s, hub 0.65 s,
 keyboard 0.63 s, serial): ~1.45 s.  Without one it is near zero.  Keeping
 the controller powered while a device is attached (USB wakeup) would
 avoid that, and let a key press wake the tablet; not tried yet.
+
+## Wi-Fi connected while asleep (2026-12-22, `gts9p-drv`)
+
+Off by default: Galaxy Companion → Battery → Sleep → "Stay connected to
+Wi-Fi while asleep", or `sudo /usr/libexec/gts9p-wifi-sleep on|off`.
+
+With it on, the WCN6855 stays associated in WoW with its firmware running,
+in D0, while the ADSP holds the PCIe link (Qualcomm DRV, as on Android), so
+the SoC still reaches CXSD and AOSD for the whole sleep (300 s and 600 s
+sleeps: CXSD ~100 %, AOSD ~100 %; the ordinary sleep with Wi-Fi down reaches
+CXSD but no AOSD). A magic packet wakes the tablet in 1-3 s (the firmware's
+wake MSI, armed for the sleep); losing the connection wakes it too. Without
+NetworkManager's patch (our `NetworkManager` 2:1.58.1-4.gts9p1) NM drops and
+rejoins the network at every wake.
+
+Pieces: `ath11k.drv_sleep` (cnss2's QMI host capabilities and wake MSI, WoW
+flags DRV L1ss sleep and system suspend, MHI fast suspend, D0, the wake MSI
+armed), `pcie_qcom.drv_in_suspend` (the `pcie_drv` glink client: the ADSP
+takes the link, the host drops its clock and interconnect votes, L1ss sleep
+5 ms), MHI fast suspend with QRTR left alone, ITS MSIs that accept
+`enable_irq_wake()`. `gts9p-wifi-sleep` keeps the choice
+(`/var/lib/gts9p-wifi/keep-in-sleep`, `ath11k drv_sleep=1` in modprobe.d),
+restarts ath11k when turned on (the firmware takes the host capabilities at
+start), and its udev rule sets the switches and the WoWLAN triggers (magic
+packet, disconnect) when the phy appears. A sleep uses DRV only when the
+firmware was started for it and WoWLAN triggers are set, and the link is
+handed over only with an endpoint still in D0; if the ADSP does not answer,
+the link stays up on host votes (no CXSD for that sleep).
+
+Tested 2026-12-22 (kernel 919): wakes from CXSD by magic packet, after
+turning it off and on, after an ADSP restart, and with the Wi-Fi radio off.
+Battery cost: not measured yet (the gauge has no charge counter; needs an
+overnight comparison).
 
 ## Missing / to do
 

@@ -3846,3 +3846,31 @@ Later the same day (909, switches on by hand; `claude-drv-arm` and
     as packaged) CXSD 600 s, AOSD 0 s. The gauge has no charge counter and
     `current_avg` read at resume is dominated by the resume, so the battery
     cost needs a long (overnight) capacity comparison.
+
+## 2026-12-22: Wi-Fi in sleep becomes an option (kernels 914-919, gts9p-device 917, galaxy-companion 151)
+
+- One switch: `ath11k.drv_sleep` (patch `ath11k-drv-sleep`, replacing
+  `ath11k-drv-suspend`, `ath11k-qcom-host-cap` and `ath11k-wow-enable-flags`)
+  and `pcie_qcom.drv_in_suspend`; pcie-qcom's releases, L1ss timeout and aux
+  clock fixed as tested, debug knob gone.
+- `gts9p-wifi-sleep` + udev rule (gts9p-device), Galaxy Companion switch
+  (`wifi-in-sleep` branch), `NetworkManager` 2:1.58.1-4.gts9p1 (Fedora's
+  package with the WoWLAN-at-wake patch; Epoch 2 holds back Fedora's NM
+  updates until it is rebased).
+- Found while testing: (1) turned on at run time, the firmware had not got
+  the host capabilities; mac80211 still put it into WoW while ath11k
+  powered the chip down, it page-faulted and its PME woke the tablet; the
+  link was also handed to the ADSP. Fixed: the helper restarts ath11k when
+  turned on, and the link is handed over only with an endpoint in D0.
+  (2) the wake MSI handler leaked across a driver unbind and the vector
+  could not be armed after a rebind (no wake): now requested per sleep.
+  (3) QRTR reset/prepared its MHI channels across the fast suspend and
+  failed both ways: MHI marks `fast_suspended` and QRTR skips them.
+- Tested on 919 without USB: magic packet wakes from CXSD (1-3 s), after
+  off/on, after an ADSP stop/start, with the radio off; CXSD/AOSD ~100 % of
+  a 600 s sleep.
+- The RPM builds under qemu exhausted the build host's 16 GB (NM's
+  `-flto=auto` ran ~80 lto1): NM now builds with 4 jobs and -flto=4.
+- `ubuntu-gts9u-panel-coldboot-recover` fails intermittently (its boot-time
+  suspend cycle is refused with EBUSY, Wi-Fi detached), also on boots before
+  this work: not investigated.
