@@ -31,18 +31,22 @@
  static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
  		struct drm_atomic_commit *state)
  {
-@@ -967,6 +971,20 @@
+@@ -967,6 +971,24 @@
  		return;
  	}
  
 +	if (cstate->panel_switch_mode) {
 +		struct drm_panel *panel = dpu_crtc_panel(crtc->state);
++		struct drm_encoder *enc;
 +		int ret;
 +
 +		cstate->panel_switch_mode = false;
 +		/* vblank timestamps follow the new refresh */
 +		drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
 +		ret = drm_panel_switch_mode(panel, &crtc->state->adjusted_mode);
++		/* the tear check follows the panel's new TE rate */
++		drm_for_each_encoder_mask(enc, crtc->dev, crtc->state->encoder_mask)
++			dpu_encoder_switch_mode(enc, &crtc->state->adjusted_mode);
 +		if (ret)
 +			DPU_ERROR("crtc%d: panel did not switch to %d Hz: %d\n",
 +				  crtc->base.id,
@@ -52,7 +56,7 @@
  	WARN_ON(dpu_crtc->event);
  	spin_lock_irqsave(&dev->event_lock, flags);
  	dpu_crtc->event = crtc->state->event;
-@@ -1169,6 +1187,7 @@
+@@ -1169,6 +1191,7 @@
  
  	/* duplicate base helper */
  	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
@@ -60,7 +64,7 @@
  
  	return &cstate->base;
  }
-@@ -1564,6 +1583,64 @@
+@@ -1564,6 +1587,64 @@
  	return 0;
  }
  
@@ -125,7 +129,7 @@
  static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
  		struct drm_atomic_commit *state)
  {
-@@ -1579,6 +1656,8 @@
+@@ -1579,6 +1660,8 @@
  
  	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
  
@@ -134,3 +138,86 @@
  	/* don't reallocate resources if only ACTIVE has beeen changed */
  	if (crtc_state->mode_changed || crtc_state->connectors_changed) {
  		rc = dpu_crtc_assign_resources(crtc, crtc_state);
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -50,6 +50,9 @@
+ 
+ void dpu_encoder_kickoff(struct drm_encoder *encoder);
+ 
++void dpu_encoder_switch_mode(struct drm_encoder *encoder,
++			     const struct drm_display_mode *mode);
++
+ int dpu_encoder_vsync_time(struct drm_encoder *drm_enc, ktime_t *wakeup_time);
+ 
+ int dpu_encoder_wait_for_commit_done(struct drm_encoder *drm_encoder);
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2151,6 +2151,25 @@
+  *	(i.e. ctl flush and start) immediately.
+  * @drm_enc:	encoder pointer
+  */
++/**
++ * dpu_encoder_switch_mode - follow a refresh change made without a mode-set
++ * @drm_enc: encoder
++ * @mode: the new mode (same clock and active size, other vertical blanking)
++ */
++void dpu_encoder_switch_mode(struct drm_encoder *drm_enc,
++			     const struct drm_display_mode *mode)
++{
++	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
++	unsigned int i;
++
++	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
++		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
++
++		if (phys && phys->ops.switch_mode)
++			phys->ops.switch_mode(phys, mode);
++	}
++}
++
+ void dpu_encoder_kickoff(struct drm_encoder *drm_enc)
+ {
+ 	struct dpu_encoder_virt *dpu_enc;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -113,6 +113,8 @@
+ 	void (*restore)(struct dpu_encoder_phys *phys);
+ 	int (*get_line_count)(struct dpu_encoder_phys *phys);
+ 	int (*get_frame_count)(struct dpu_encoder_phys *phys);
++	void (*switch_mode)(struct dpu_encoder_phys *phys,
++			    const struct drm_display_mode *mode);
+ 	void (*prepare_wb_job)(struct dpu_encoder_phys *phys_enc,
+ 			struct drm_writeback_job *job);
+ 	void (*cleanup_wb_job)(struct dpu_encoder_phys *phys_enc,
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -710,6 +710,21 @@
+ 	dpu_encoder_helper_trigger_start(phys_enc);
+ }
+ 
++/*
++ * A refresh change without a mode-set (msm.seamless_refresh): the panel's TE
++ * now comes at the new rate, and the tear check must follow, or the host
++ * writes into the panel's memory while it is being read (flickering patches
++ * on moving content).  vsync_count is unchanged (vtotal x refresh is), but
++ * the sync window grows with vtotal.
++ */
++static void dpu_encoder_phys_cmd_switch_mode(struct dpu_encoder_phys *phys_enc,
++					     const struct drm_display_mode *mode)
++{
++	phys_enc->cached_mode = *mode;
++	if (phys_enc->enable_state == DPU_ENC_ENABLED)
++		dpu_encoder_phys_cmd_tearcheck_config(phys_enc);
++}
++
+ static void dpu_encoder_phys_cmd_init_ops(
+ 		struct dpu_encoder_phys_ops *ops)
+ {
+@@ -729,6 +744,7 @@
+ 	ops->prepare_idle_pc = dpu_encoder_phys_cmd_prepare_idle_pc;
+ 	ops->handle_post_kickoff = dpu_encoder_phys_cmd_handle_post_kickoff;
+ 	ops->get_line_count = dpu_encoder_phys_cmd_get_line_count;
++	ops->switch_mode = dpu_encoder_phys_cmd_switch_mode;
+ }
+ 
+ /**
