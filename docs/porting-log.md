@@ -4021,3 +4021,34 @@ interrupts, data, CE and MHI, and hands the link over; not used by anything):
     as at boot). Tested with `drv_test_relink`: by hand, then automatic:
     rebinding 5 s after the wake, associated 74 s after it (the unbind waits
     out ~58 s of timeouts on the dead firmware).
+
+## 2026-12-23: thermal throttling under sustained load (kernel 931)
+
+`thermal-test.sh` (kept outside the repository): 60 s idle, 900 s of load,
+180 s idle; every ~2 s the hottest CPU, GPU and memory zones, the battery,
+each cluster's `cpuinfo_avg_freq` (the little cluster has none: its
+`scaling_cur_freq`), the prime core's requested frequency, the GPU
+frequency, the cooling devices and the `dcvsh-irq` counts. Load: one
+Python sha512/zlib loop per CPU plus `glxgears -fullscreen` with vsync off.
+Balanced power mode, on the charger at 100 %, room temperature.
+
+| Minutes of load | CPU °C | GPU °C | mem °C | battery °C | little / middle / prime MHz | GPU MHz |
+| --------------- | ------ | ------ | ------ | ---------- | --------------------------- | ------- |
+| 0–1             | 92.6   | 59.8   | 65.4   | 22.9       | 2016 / 2241 / 2622          | 628     |
+| 4–5             | 94.6   | 70.8   | 74.9   | 23.4       | 2016 / 1905 / 2253          | 655     |
+| 9–10            | 94.8   | 72.4   | 76.2   | 23.9       | 2016 / 1815 / 2123          | 673     |
+| 14–15           | 94.7   | 72.9   | 76.5   | 24.4       | 2016 / 1797 / 2106          | 641     |
+
+The CPU reaches 94 °C about 4 s into the load and then stays flat: over the
+15 minutes the hottest CPU sensor read 94.0–95.2 °C in 9 of 10 samples and
+96.4 °C at most (9 of 434 samples at 96 °C or more). That is the firmware's
+LMh: the prime cluster's `dcvsh-irq-7` count went from 96 to 294, and the
+prime core averaged 2.1–2.6 GHz a minute while `scaling_cur_freq` kept
+reporting the requested 2956800. The kernel's own CPU trips (passive at 90
+and 95 °C) have no cooling device, as in mainline's sm8550 tree, and every
+cooling device stayed at state 0. The GPU never reached its 85 °C passive
+trip (peak 74 °C), so its devfreq cooling was not exercised and it ran near
+its 680 MHz maximum throughout; a heavier GPU load is needed to test it. No
+thermal, throttling, GPU hang or fault messages in the kernel log. Not
+measured: skin temperature; there is no skin limit like Android's thermal
+service.
