@@ -3,4 +3,4 @@
 # The patches live with the other sensor patches in packaging/sensors.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-cp "$repo"/packaging/sensors/{fix-ssc-sync-wait-busy-loop,use-samsung-auto-brightness}.patch "${1:?OUTDIR}/"
+cp "$repo"/packaging/sensors/{fix-ssc-sync-wait-busy-loop,use-samsung-auto-brightness,libssc-cli-correct-gyroscope-unit,libssc-list-gyroscope-document-rad-s}.patch "${1:?OUTDIR}/"

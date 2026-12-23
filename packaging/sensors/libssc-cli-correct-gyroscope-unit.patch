@@ -1,0 +1,25 @@
+From 3e1c79798db272ed7f42f6ce56d499f6ee5860c5 Mon Sep 17 00:00:00 2001
+From: Dylan Van Assche <git@dylanvanassche.be>
+Date: Mon, 30 Nov 2026 16:26:09 +0100
+Subject: [PATCH] libssc-cli: correct gyroscope unit
+
+Fixes https://codeberg.org/DylanVanAssche/libssc/issues/137
+---
+ src/libssc-cli.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/libssc-cli.c b/src/libssc-cli.c
+index 5560862..936a165 100644
+--- a/src/libssc-cli.c
++++ b/src/libssc-cli.c
+@@ -150,7 +150,7 @@ gyroscope_close_cb (SSCSensorGyroscope *self)
+ 
+ static void gyroscope_measurement (SSCSensorGyroscope *sensor, gfloat velocity_x, gfloat velocity_y, gfloat velocity_z, gpointer user_data)
+ {
+-	g_printf ("Gyroscope sensor measurement: X=%f Y=%f Z=%f m/s\n", velocity_x, velocity_y, velocity_z);
++	g_printf ("Gyroscope sensor measurement: X=%f Y=%f Z=%f rad/s\n", velocity_x, velocity_y, velocity_z);
+ 	fflush(stdout);
+ }
+ 
+-- 
+2.56.1

@@ -4132,3 +4132,28 @@ compass and proximity only), so no desktop application can use it; adding
 one would be an API nothing calls. Android apps through Droidloom would be
 the real consumer; Droidloom is not installed on this tablet, so its sensor
 path was not checked.
+
+## 2026-12-23: the gyroscope's units, measured (libssc 0.4.4-2.gts9p, not yet built)
+
+libssc 0.4.4's ssccli prints the gyroscope as `X=… Y=… Z=… m/s`, and
+`data/ssc-sensor-gyroscope.proto` calls the field a velocity in m/s. A
+gyroscope reports angular velocity. Measured on the owner's SM-X810:
+`ssccli --sensor gyroscope` at 26 Hz, integrated over 25 s with the tablet
+flat on a table and turned a quarter turn by hand. Z went from +3° to
+−79…−80° and stayed there (range 86°), X about 20° (the hand's tilt), with a
+bias of about 0.6 °/s at rest. Read as rad/s, the turn comes to 82–86°;
+read as anything else it would not be near 90°. **The values are rad/s.**
+
+Two earlier 12 s captures showed no turn: the capture started a few seconds
+after the owner's "go", after the turn. ssccli flushes after every line, so
+output buffering was not the cause.
+
+Upstream had fixed the label on 2026-11-30 (Codeberg issue #137, PR #138,
+commit `3e1c797`), after v0.4.4. The package carries that commit as
+`libssc-cli-correct-gyroscope-unit.patch`, and
+`libssc-list-gyroscope-document-rad-s.patch` corrects the proto comment and
+adds `'gyroscope'` to `--sensor`'s help (which already accepted it); the
+owner sends that one upstream. Both drop out at the next libssc release.
+libssc release 2.gts9p. Checked: the four patches apply in order to the
+pinned v0.4.4 tarball. Not compiled or installed. Galaxy
+Companion's parser ignores the unit and is unaffected.
