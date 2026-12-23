@@ -3882,7 +3882,7 @@ Later the same day (909, switches on by hand; `claude-drv-arm` and
   the test tools removed from the tablet (the claude-sleep-log hook stays
   for the battery comparison).
 
-## 2026-12-22: boot failures, egoptbds.dat, split super, CDSP (kernel 931, gts9p-device 934)
+## 2026-12-22: boot failures, egoptbds.dat, split super, CDSP (kernel 931, gts9p-device 935)
 
 - `ubuntu-gts9u-audio-session` failed on most boots: the S9+ speaker tuning
   hides the card's sink (WirePlumber `hide-parent`), so no sink of the card
