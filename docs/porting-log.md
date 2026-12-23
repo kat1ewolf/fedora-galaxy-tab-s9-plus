@@ -3908,3 +3908,44 @@ Later the same day (909, switches on by hand; `claude-drv-arm` and
   stop; 2 of 5 light teardowns, none for the other sensors or for D-Bus
   claims). `gts9p-cdsp` stops a running CDSP before sleep and
   `gts9p-cdsp-resume` starts it after the sensor recovery: two clean cycles.
+
+## 2026-12-23: automatic brightness on GNOME 51 (gnome-settings-daemon 1:51.1-2.gts9p1, not yet built)
+
+Baseline (kernel 931, gnome-settings-daemon 51.1-2.fc45, gnome-shell 51.2):
+`ambient-enabled` true, backlight 2047/2047 in a dark room. The sensor
+works: `ssccli --sensor light` ~3 Hz, 0 lux in the dark, up to 8382 lux
+under a phone light, 0 covered; SensorProxy `LightLevel` 0.
+
+GNOME 51 splits the job: gsd-power turns lux into a target and sends it to
+gnome-shell (`org.gnome.Shell.Brightness.SetAutoBrightnessTarget`), which
+sets target + slider − 0.5 (`js/misc/brightnessManager.js`). Measured
+through that call with the slider at 100 %: target 0 → 1033, 0.2 → 1438,
+0.5 → 2047; `-1` (auto off) restored 2047. So at a full slider the panel
+never goes below half.
+
+Causes in gsd-power 51.1 (`plugins/power/gsd-power-manager.c`), from the
+code:
+
+1. `LightLevel <= 0` is discarded, so a dark room (exactly 0 lux on the
+   VEML3328) never lowers the target.
+2. iio-sensor-proxy emits `LightLevel` only on change; the moving average
+   (time constant ~1.6 s) is stepped only by those signals, so a steady
+   reading arrives once and the average stops partway (~17 % at 3 Hz).
+3. `iio_proxy_vanished_cb` clears the proxy but leaves `light_claimed`
+   TRUE; on reappearance `iio_proxy_claim_light()` returns early, with no
+   ClaimLight and no signal handler. `ubuntu-gts9u-sensors-resume` restarts
+   the proxy after every wake, so automatic brightness ends at the first
+   sleep (until auto-brightness is toggled or the screen blanks).
+
+`gsd-power-ambient-dark-and-sensor-restart.patch` accepts 0 (the baseline
+still waits for a lit reading, as it divides by it), re-steps the average
+every 500 ms until within 0.5 %, and drops the claim when the service
+vanishes. Package: `packages/gnome-settings-daemon`, Fedora's 51.1-2 spec
+with Epoch 1, the gnome-srpm-macros version macros spelled out and an
+explicit changelog.
+
+Checked: the patch applies to the 51.1 tarball (sha256 pinned, same as
+Fedora's sources file) and reproduces the edited file. **Not compiled** (no
+toolchain on the tablet), not installed, not physically tested. Pending:
+`scripts/build-rpms.sh gnome-settings-daemon`, install, then dark room /
+light / covered with the slider at mid, and the same after a sleep.
