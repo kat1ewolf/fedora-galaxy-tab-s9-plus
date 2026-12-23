@@ -41,6 +41,12 @@ const ACTIVE_LEASE = '/run/gts9u-fingerprint/active';
 const LIGHT_REQUEST = '/run/gts9u-fingerprint/light';
 const LIGHT_RELEASE = '/run/gts9u-fingerprint/last-release';
 const UI_BUS_NAME = 'io.github.agcarbajo.Gts9uFingerprintUI';
+// The panel poll: fast only while a scan is in progress (lease, light
+// request, panel HBM or the target shown); otherwise slow, which still
+// renews the UI availability lease in time.  At 20 Hz all the time it kept
+// gnome-shell at ~8 % CPU on an idle desktop.
+const POLL_FAST_MS = 50;
+const POLL_IDLE_MS = 500;
 const UI_PATH = '/io/github/agcarbajo/Gts9uFingerprintUI';
 // Galaxy Companion's D-Bus API (docs/dbus-api.md, FingerprintTarget1): this
 // overlay claims the target there so that no fallback overlay draws one too.
@@ -276,6 +282,7 @@ export default class Gts9uFingerprintOverlay extends Extension {
             this._initialHideId = 0;
         }
         this._active = false;
+        this._unwatchLeases();
         if (this._powerSaveId) {
             this._monitorManager.disconnect(this._powerSaveId);
             this._powerSaveId = 0;
@@ -288,6 +295,11 @@ export default class Gts9uFingerprintOverlay extends Extension {
         for (const id of this._seatSignals ?? [])
             this._seat.disconnect(id);
         this._seatSignals = [];
+        if (this._inputMonitor) {
+            this._inputMonitor.disconnect(this._inputMonitorId);
+            this._inputMonitor.cancel();
+            this._inputMonitor = null;
+        }
         this._seat = null;
         this._stopHidePoll();
         this._stopBrightnessPoll();
@@ -683,6 +695,18 @@ export default class Gts9uFingerprintOverlay extends Extension {
         this._keyboardFailed = false;
         this._seatSignals = ['device-added', 'device-removed'].map(signal =>
             this._seat.connect(signal, () => { this._keyboardsDirty = true; }));
+        // Kernel input hotplug (also devices the compositor never sees, such
+        // as the cover Companion grabs) shows up as event nodes in /dev/input:
+        // rescan then, and otherwise only every 30 s.  Scanning every second
+        // read ~80 sysfs files in the compositor and kept it busy.
+        try {
+            this._inputMonitor = Gio.File.new_for_path('/dev/input')
+                .monitor_directory(Gio.FileMonitorFlags.NONE, null);
+            this._inputMonitorId = this._inputMonitor.connect('changed',
+                () => { this._keyboardsDirty = true; });
+        } catch (_) {
+            this._inputMonitor = null;
+        }
         try {
             this._authKeyboard = new AuthKeyboard(Main.keyboard, {
                 schedule: callback => GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
@@ -727,7 +751,7 @@ export default class Gts9uFingerprintOverlay extends Extension {
         const now = GLib.get_monotonic_time();
         if (this._keyboardsDirty || now >= this._keyboardsNextScan) {
             this._keyboardsDirty = false;
-            this._keyboardsNextScan = now + 1_000_000;
+            this._keyboardsNextScan = now + (this._inputMonitor ? 30_000_000 : 1_000_000);
             this._physicalKeyboard = this._scanPhysicalKeyboards();
         }
         this._authKeyboard?.sync({
@@ -830,9 +854,44 @@ export default class Gts9uFingerprintOverlay extends Extension {
             });
     }
 
+    _wantFastPoll() {
+        return Boolean(this._active || this._hbmMode ||
+            GLib.file_test(ACTIVE_LEASE, GLib.FileTest.EXISTS) ||
+            GLib.file_test(LIGHT_REQUEST, GLib.FileTest.EXISTS));
+    }
+
+    _watchLeases() {
+        // The root service writes its lease and light request here when a
+        // scan starts: switch to the fast poll at once, not up to
+        // POLL_IDLE_MS later.
+        if (this._leaseMonitor)
+            return;
+        try {
+            this._leaseMonitor = Gio.File.new_for_path(ACTIVE_LEASE).get_parent()
+                .monitor_directory(Gio.FileMonitorFlags.NONE, null);
+            this._leaseMonitorId = this._leaseMonitor.connect('changed', () => {
+                if (this._panelPollId && !this._pollFast && this._wantFastPoll()) {
+                    this._stopPanelPoll();
+                    this._startPanelPoll(true);
+                }
+            });
+        } catch (_) {
+            this._leaseMonitor = null; // The idle poll still notices, just later.
+        }
+    }
+
+    _unwatchLeases() {
+        if (this._leaseMonitor) {
+            this._leaseMonitor.disconnect(this._leaseMonitorId);
+            this._leaseMonitor.cancel();
+            this._leaseMonitor = null;
+        }
+    }
+
     _startPanelPoll(immediate = false) {
         if (this._panelPollId)
             return;
+        this._watchLeases();
 
         // The root-owned lease shows the waiting icon without raising HBM.
         // Actual panel state alone controls the circle and compensation.
@@ -843,9 +902,17 @@ export default class Gts9uFingerprintOverlay extends Extension {
             this._pulseAvailability();
             this._refreshPanelFod();
             this._syncVisualState();
+            const fast = this._wantFastPoll();
+            if (fast !== this._pollFast) {
+                this._pollFast = fast;
+                this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+                    fast ? POLL_FAST_MS : POLL_IDLE_MS, tick);
+                return GLib.SOURCE_REMOVE;
+            }
             return GLib.SOURCE_CONTINUE;
         };
-        this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, tick);
+        this._pollFast = true;
+        this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_FAST_MS, tick);
         // Display just turned on: pulse now, not 50 ms later.
         if (immediate)
             tick();
