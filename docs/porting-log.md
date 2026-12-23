@@ -3908,3 +3908,84 @@ Later the same day (909, switches on by hand; `claude-drv-arm` and
   stop; 2 of 5 light teardowns, none for the other sensors or for D-Bus
   claims). `gts9p-cdsp` stops a running CDSP before sleep and
   `gts9p-cdsp-resume` starts it after the sensor recovery: two clean cycles.
+
+## 2026-12-23: awake battery: display idle, display-off drains (kernels 941-943, touchup 1.7.2-2)
+
+Measured on battery with `scripts/gts9p/measure-power.py` (median of 1 Hz
+fuel-gauge samples). Display off means Mutter `PowerSaveMode=3` with only a
+logind sleep inhibitor: `gnome-session-inhibit --inhibit idle` turns the
+display back on and invalidated earlier "display off" numbers.
+
+- Display on, idle (brightness 20): ~2630 mW. `msm.dpu_idle_release`
+  (default off): once a command-mode CRTC's last frame is done, its
+  bandwidth vote goes to 0 and the DPU core clock to its lowest OPP
+  (514 → 200 MHz); the next commit raises both before the kickoff. Mainline's
+  `enable_bw_release` never fires on a desktop: `bandwidth_ref` is taken by
+  every atomic check, test-only ones included. First version (941) left the
+  3 GB/s vote: the aggregate reads each CRTC's committed `new_perf`, not
+  `cur_perf`; 943 votes only the other CRTCs. 50-90 mW less, no glitches
+  over the night's tests. DDR still follows the CPU votes.
+- Display off, awake: 622-647 mW at the start, 551 mW after the fixes:
+  - adbd looped every second with no cable: Android's adbd expects an
+    always-bound gadget, and the controller refuses one with nothing
+    attached, so it gave up waiting for FUNCTIONFS_BIND and started over:
+    ~7 journal lines a second (with the kernel's FunctionFS warnings), all
+    day. `gts9p-usb-gadget` now freezes the adbd unit (cgroup freezer) once
+    its descriptors are written and nothing is attached, and thaws it before
+    binding. UFS runtime-suspended 66 % of the time, from 37 %. To test:
+    adb after plugging in.
+  - TouchUp's floating rotate button claims the accelerometer at login
+    (orientation lock on) and never released it: ~33 glink interrupts a
+    second from the ADSP's sensor stream, and as many wakeups of
+    iio-sensor-proxy, dbus-broker and gnome-shell. Patched (touchup
+    1.7.2-2): released while the display is off and claimed again when it is
+    on. The claim is per D-Bus connection and the Shell's is the same, so the
+    Shell's auto-rotate claim follows too.
+  - After a sleep with double tap to wake, the touch controller returned to
+    full scanning with the display still off (6-7 interrupts a second,
+    keeping its I2C controller on). `stm_fts1ba90a.display_lowpower`
+    (default off) follows the panel (`drm_panel_follower`, `panel =` in the
+    DT): low-power mode with the double tap armed before the panel is
+    disabled, as Android does, kept through system sleep, normal again once
+    the panel is enabled. 66 → 0 interrupts in 10 s after a wake.
+  - The USB controller never runtime-suspended (`power/control` = on): with
+    `auto` and no cable all USB clocks and the USB clkrefs go. Only a test
+    udev rule on the tablet so far (`/etc/udev/rules.d/90-claude-usb-autosuspend.rules`);
+    plug-in behaviour untested.
+  - Remaining with the display off: the Wi-Fi PCIe link (pipe, aux, axi,
+    clkref, gpll0: always), UFS (part-time), and the Bluetooth UART while the
+    S Pen's BLE link is up (~25 interrupts a second). CPU cluster: its
+    deepest state (S1) is entered while awake, so it does not hold XO. CX
+    voters: `ufs_phy_gdsc`, `pcie_0_gdsc`, `898000.serial`. CXSD/AOSD count
+    0 while awake.
+  - `clk_summary` fails (EACCES) once `va_macro`'s `fsgen` clock cannot be
+    runtime-resumed (`release_votes_when_idle`): read
+    `/sys/kernel/debug/clk/*/clk_enable_count` instead. To fix.
+  - The fingerprint overlay never stopped its poll with the display off: it
+    read `MetaMonitorManager.power_save_mode`, which is not introspectable
+    (undefined, so "on"); now asked over D-Bus (`PowerSaveMode`). It also
+    leaked poll sources since e9e2607 (the immediate tick on display-on could
+    install a second timeout that `_stopPanelPoll` could not remove); each
+    tick now schedules the next, one source at a time. Pulses with the
+    display off: 20 → 0 in 10 s (~12 system-bus messages a second less).
+    Display off then 543 mW, 469 interrupts a second.
+
+Wi-Fi DRV while awake (kernel 945, experiment: `pcie-qcom-drv-idle`
+exports `qcom_pcie_drv_idle()`, `ath11k-drv-idle-test` adds a root-only
+`drv_idle_test` attribute on the ath11k PCI device that masks the device's
+interrupts, data, CE and MHI, and hands the link over; not used by anything):
+- The ADSP takes the link with the system awake, and gives it back; Wi-Fi
+  reconnects and pings afterwards, no ADSP or SMMU errors.
+- Interface down, display off: the host PCIe clocks go (pipe, aux, axi → 0),
+  DDR starts entering its low-power state (2128 entries in 90 s, 0 before),
+  557 → 524 mW. CXSD still 0 (UFS, Bluetooth UART).
+- Interface up and connected: worse, 556 → 675 mW and only 71 DDR entries:
+  the firmware, not told, keeps receiving and DMAing frames into rings nobody
+  services, and the link never idles. A connected idle link needs the
+  firmware in WoW with MHI in M3 (the system-sleep DRV state) while awake,
+  which mac80211 has no driver-initiated way to do: every driver call would
+  have to resume first, and with the display off NetworkManager dumps the
+  station every 2 s, wpa_supplicant scans every 1-2 min (with a survey dump)
+  and background traffic sends ~50 frames a minute. Not pursued: at most
+  ~30 mW. With the display off for long, sleeping with Wi-Fi kept (DRV,
+  CXSD ~100 %) is the deep-idle path.

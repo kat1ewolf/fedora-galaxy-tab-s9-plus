@@ -214,14 +214,30 @@ export default class Gts9uFingerprintOverlay extends Extension {
 
     _displayOn() {
         // Meta.PowerSave.ON is 0; UNSUPPORTED (-1) has no power saving at all.
-        return (this._monitorManager?.power_save_mode ?? 0) <= 0;
+        return (this._powerSaveMode ?? 0) <= 0;
     }
 
     _syncPanelPollPower(immediate) {
-        if (this._displayOn())
-            this._startPanelPoll(immediate);
-        else
-            this._stopPanelPoll();
+        // MetaMonitorManager's power_save_mode is not introspectable (it read
+        // as undefined, so the poll never stopped): ask Mutter over D-Bus.
+        const lifetime = this._displayCancellable;
+        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig',
+            '/org/gnome/Mutter/DisplayConfig', 'org.freedesktop.DBus.Properties', 'Get',
+            new GLib.Variant('(ss)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode']),
+            new GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, -1, lifetime,
+            (connection, result) => {
+                if (this._displayCancellable !== lifetime)
+                    return;
+                try {
+                    this._powerSaveMode = connection.call_finish(result).recursiveUnpack()[0];
+                } catch (_) {
+                    this._powerSaveMode = 0; // Unknown: keep the poll, as before.
+                }
+                if (this._displayOn())
+                    this._startPanelPoll(immediate);
+                else
+                    this._stopPanelPoll();
+            });
     }
 
     _companionCall(method, args) {
@@ -902,20 +918,20 @@ export default class Gts9uFingerprintOverlay extends Extension {
             this._pulseAvailability();
             this._refreshPanelFod();
             this._syncVisualState();
-            const fast = this._wantFastPoll();
-            if (fast !== this._pollFast) {
-                this._pollFast = fast;
-                this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
-                    fast ? POLL_FAST_MS : POLL_IDLE_MS, tick);
+            // One source at a time: each tick schedules the next (a stopped
+            // poll, also from inside the tick, schedules nothing).
+            if (!this._panelPollId)
                 return GLib.SOURCE_REMOVE;
-            }
-            return GLib.SOURCE_CONTINUE;
+            const fast = this._wantFastPoll();
+            this._pollFast = fast;
+            this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+                fast ? POLL_FAST_MS : POLL_IDLE_MS, tick);
+            return GLib.SOURCE_REMOVE;
         };
         this._pollFast = true;
-        this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_FAST_MS, tick);
         // Display just turned on: pulse now, not 50 ms later.
-        if (immediate)
-            tick();
+        this._panelPollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+            immediate ? 0 : POLL_FAST_MS, tick);
     }
 
     _syncVisualState() {

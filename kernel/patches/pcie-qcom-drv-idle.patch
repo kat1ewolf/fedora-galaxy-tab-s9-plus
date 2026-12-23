@@ -1,0 +1,77 @@
+--- a/include/linux/pcie-qcom-drv.h
++++ b/include/linux/pcie-qcom-drv.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Qualcomm DRV while the system is awake: the ADSP keeps an idle PCIe link
++ * serviceable while the host drops its clock and bandwidth votes, as in
++ * system sleep (pcie_qcom.drv_in_suspend).  The caller must keep every host
++ * access off the link (config space, BARs, MHI) until it is taken back.
++ */
++#ifndef __LINUX_PCIE_QCOM_DRV_H
++#define __LINUX_PCIE_QCOM_DRV_H
++
++struct pci_dev;
++
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++int qcom_pcie_drv_idle(struct pci_dev *pdev, bool enter);
++#else
++static inline int qcom_pcie_drv_idle(struct pci_dev *pdev, bool enter) { return -EOPNOTSUPP; }
++#endif
++
++#endif
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -38,6 +38,7 @@
+ #include <linux/units.h>
+ #include <linux/rpmsg.h>
+ #include <linux/phy/qcom-qmp-pcie-drv.h>
++#include <linux/pcie-qcom-drv.h>
+ 
+ #include "../../pci.h"
+ #include "../pci-host-common.h"
+@@ -2548,6 +2549,44 @@
+ 		 dw_pcie_link_up(pcie->pci) ? "up" : "DOWN");
+ }
+ 
++/*
++ * DRV while awake (include/linux/pcie-qcom-drv.h): the endpoint driver has
++ * quiesced its device and stops touching the link; hand it to the ADSP as
++ * for system sleep, and take it back.  System sleep must not find it handed
++ * over: the endpoint driver takes it back in its own suspend, which runs
++ * before this controller's.
++ */
++static DEFINE_MUTEX(qcom_pcie_drv_idle_lock);
++
++int qcom_pcie_drv_idle(struct pci_dev *pdev, bool enter)
++{
++	struct pci_host_bridge *bridge = pci_find_host_bridge(pdev->bus);
++	struct dw_pcie_rp *pp;
++	struct qcom_pcie *pcie;
++	int ret = 0;
++
++	if (!bridge || !bridge->sysdata)
++		return -ENODEV;
++	pp = bridge->sysdata;
++	pcie = to_qcom_pcie(to_dw_pcie_from_pp(pp));
++	if (!pcie || !qcom_pcie_drv_capable(pcie))
++		return -EOPNOTSUPP;
++
++	mutex_lock(&qcom_pcie_drv_idle_lock);
++	if (enter && !pcie->drv_active) {
++		if (pcie->pci->suspended || !dw_pcie_link_up(pcie->pci))
++			ret = -EIO;
++		else
++			ret = qcom_pcie_drv_suspend(pcie);
++	} else if (!enter && pcie->drv_active) {
++		qcom_pcie_drv_resume(pcie);
++		qcom_pcie_icc_opp_update(pcie);
++	}
++	mutex_unlock(&qcom_pcie_drv_idle_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_drv_idle);
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;

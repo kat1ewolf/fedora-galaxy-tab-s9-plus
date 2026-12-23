@@ -253,6 +253,12 @@ apply_unless 'IRQCHIP_SKIP_SET_WAKE' \
 	drivers/irqchip/irq-gic-its-msi-parent.c irqchip-its-msi-wake.patch
 apply_unless 'drv_in_suspend' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv.patch
+# DRV while awake, an experiment (not used by default): hand an idle link to
+# the ADSP with the system running; ath11k's drv_idle_test sysfs attribute.
+apply_unless 'qcom_pcie_drv_idle' \
+	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv-idle.patch
+apply_unless 'drv_idle_test' \
+	drivers/net/wireless/ath/ath11k/pci.c ath11k-drv-idle-test.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \

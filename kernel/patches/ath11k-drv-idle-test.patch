@@ -1,0 +1,118 @@
+--- a/drivers/net/wireless/ath/ath11k/pci.h
++++ b/drivers/net/wireless/ath/ath11k/pci.h
+@@ -80,6 +80,8 @@
+ 	u32 drv_wake_armed;
+ 	/* the firmware's wake MSI, requested for a DRV sleep */
+ 	int drv_wake_irq;
++	/* link handed to the ADSP while awake (drv_idle_test) */
++	bool drv_idle_test;
+ };
+ 
+ static inline struct ath11k_pci *ath11k_pci_priv(struct ath11k_base *ab)
+--- a/drivers/net/wireless/ath/ath11k/pci.c
++++ b/drivers/net/wireless/ath/ath11k/pci.c
+@@ -8,6 +8,7 @@
+ #include <linux/msi.h>
+ #include <linux/pci.h>
+ #include <linux/interrupt.h>
++#include <linux/pcie-qcom-drv.h>
+ #include <linux/of.h>
+ #include <linux/time.h>
+ #include <linux/vmalloc.h>
+@@ -1247,11 +1248,18 @@
+ 	ath11k_pci_power_down(ab, false);
+ }
+ 
++static ssize_t drv_idle_test_store(struct device *dev, struct device_attribute *attr,
++				   const char *buf, size_t count);
++
+ static __maybe_unused int ath11k_pci_pm_suspend(struct device *dev)
+ {
+ 	struct ath11k_base *ab = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	/* system sleep must find the link the host's (drv_idle_test) */
++	if (ath11k_pci_priv(ab)->drv_idle_test)
++		drv_idle_test_store(dev, NULL, "0", 1);
++
+ 	if (test_bit(ATH11K_FLAG_QMI_FAIL, &ab->dev_flags)) {
+ 		ath11k_dbg(ab, ATH11K_DBG_BOOT, "boot skipping pci suspend as qmi is not initialised\n");
+ 		return 0;
+@@ -1398,12 +1406,77 @@
+ 				     ath11k_pci_pm_resume_early)
+ };
+ 
++/*
++ * Test of DRV while awake (not for use): mask every interrupt of the device
++ * (data, copy engines and MHI) so nothing touches the link, then hand the
++ * link to the ADSP; writing 0 takes it back.  Only with the interface down
++ * or idle: frames that arrive meanwhile wait in the rings or are dropped.
++ */
++static ssize_t drv_idle_test_store(struct device *dev, struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct pci_dev *pdev = to_pci_dev(dev);
++	struct ath11k_base *ab = pci_get_drvdata(pdev);
++	struct ath11k_pci *ab_pci;
++	bool enter;
++	int i, ret;
++
++	if (!ab || kstrtobool(buf, &enter))
++		return -EINVAL;
++	ab_pci = ath11k_pci_priv(ab);
++	if (enter == ab_pci->drv_idle_test)
++		return count;
++
++	if (enter) {
++		ath11k_hif_irq_disable(ab);
++		ath11k_hif_ce_irq_disable(ab);
++		for (i = 0; i < ab_pci->mhi_ctrl->nr_irqs; i++)
++			disable_irq(ab_pci->mhi_ctrl->irq[i]);
++		ret = qcom_pcie_drv_idle(pdev, true);
++		if (ret) {
++			for (i = 0; i < ab_pci->mhi_ctrl->nr_irqs; i++)
++				enable_irq(ab_pci->mhi_ctrl->irq[i]);
++			ath11k_hif_ce_irq_enable(ab);
++			ath11k_hif_irq_enable(ab);
++			ath11k_warn(ab, "drv idle test: %d\n", ret);
++			return ret;
++		}
++		ab_pci->drv_idle_test = true;
++		ath11k_info(ab, "drv idle test: link handed over\n");
++	} else {
++		qcom_pcie_drv_idle(pdev, false);
++		ab_pci->drv_idle_test = false;
++		for (i = 0; i < ab_pci->mhi_ctrl->nr_irqs; i++)
++			enable_irq(ab_pci->mhi_ctrl->irq[i]);
++		ath11k_hif_ce_irq_enable(ab);
++		ath11k_hif_irq_enable(ab);
++		ath11k_info(ab, "drv idle test: link back\n");
++	}
++	return count;
++}
++
++static ssize_t drv_idle_test_show(struct device *dev, struct device_attribute *attr,
++				  char *buf)
++{
++	struct ath11k_base *ab = pci_get_drvdata(to_pci_dev(dev));
++
++	return sysfs_emit(buf, "%d\n", ab ? ath11k_pci_priv(ab)->drv_idle_test : 0);
++}
++static DEVICE_ATTR_ADMIN_RW(drv_idle_test);
++
++static struct attribute *ath11k_pci_attrs[] = {
++	&dev_attr_drv_idle_test.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(ath11k_pci);
++
+ static struct pci_driver ath11k_pci_driver = {
+ 	.name = "ath11k_pci",
+ 	.id_table = ath11k_pci_id_table,
+ 	.probe = ath11k_pci_probe,
+ 	.remove = ath11k_pci_remove,
+ 	.shutdown = ath11k_pci_shutdown,
++	.dev_groups = ath11k_pci_groups,
+ #ifdef CONFIG_PM
+ 	.driver.pm = &ath11k_pci_pm_ops,
+ #endif
