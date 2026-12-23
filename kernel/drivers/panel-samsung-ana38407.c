@@ -95,6 +95,8 @@ struct ana38407 {
 	bool enabled;
 	bool fod_mode;
 	bool fod_circle;
+	/* panel refresh in Hz (VRR "PHS": 120 Hz drive, frames skipped) */
+	unsigned int refresh;
 	u8 id[3];
 	char cell_id[23];
 };
@@ -206,6 +208,52 @@ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
 	if (!dsi_ctx.accum_err)
 		msleep(ANA38407_FOD_SETTLE_MS);
 
+	return dsi_ctx.accum_err;
+}
+
+/*
+ * Refresh rate, from VRR_SETTING in Samsung's panel data: the DDIC keeps its
+ * 120 Hz drive (0x60 = 0x00, "HS") and repeats each frame DD + 1 times
+ * ("PHS" modes), so the host timing and the gamma (no GLUT offset outside
+ * 60HS/30HS) stay as at 120 Hz and the change needs no mode-set.
+ */
+static const struct {
+	unsigned int hz;
+	u8 skip;
+} ana38407_refresh[] = {
+	{ 120, 0x00 }, { 60, 0x01 }, { 30, 0x03 }, { 24, 0x04 }, { 10, 0x0b },
+};
+
+static int ana38407_refresh_skip(unsigned int hz)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ana38407_refresh); i++)
+		if (ana38407_refresh[i].hz == hz)
+			return ana38407_refresh[i].skip;
+	return -EINVAL;
+}
+
+static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	unsigned long mode_flags = ctx->dsi->mode_flags;
+	int skip = ana38407_refresh_skip(hz);
+
+	if (skip < 0)
+		return skip;
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x13, 0xdd);
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0xdd, (u8)skip);
+	/* revision D on (both panels): B9 as for every mode but 60HS/30HS */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x10, 0xb9);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0x80, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
+	ctx->dsi->mode_flags = mode_flags;
 	return dsi_ctx.accum_err;
 }
 
@@ -473,6 +521,10 @@ static int ana38407_enable(struct drm_panel *panel)
 	ret = dsi_ctx.accum_err;
 	if (!ret)
 		ctx->enabled = true;
+	/* the DDIC comes out of sleep at its 120 Hz default */
+	if (!ret && ctx->refresh != 120 &&
+	    ana38407_write_refresh_locked(ctx, ctx->refresh))
+		dev_warn(&ctx->dsi->dev, "cannot restore %u Hz\n", ctx->refresh);
 
 out_unlock:
 	mutex_unlock(&ctx->lock);
@@ -784,6 +836,40 @@ out_unlock:
 	return ret ? ret : count;
 }
 
+/* Test: the panel's own refresh, without a mode-set (see ana38407_refresh). */
+static ssize_t panel_refresh_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
+
+	return sysfs_emit(buf, "%u\n", ctx->refresh);
+}
+
+static ssize_t panel_refresh_store(struct device *dev,
+				   struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
+	unsigned int hz;
+	int ret;
+
+	ret = kstrtouint(buf, 10, &hz);
+	if (ret)
+		return ret;
+	if (ana38407_refresh_skip(hz) < 0)
+		return -EINVAL;
+
+	mutex_lock(&ctx->lock);
+	if (!ctx->prepared || !ctx->enabled)
+		ret = -EPIPE;
+	else
+		ret = ana38407_write_refresh_locked(ctx, hz);
+	if (!ret)
+		ctx->refresh = hz;
+	mutex_unlock(&ctx->lock);
+	return ret ? ret : count;
+}
+
 static ssize_t fod_circle_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
 {
@@ -874,8 +960,10 @@ static DEVICE_ATTR_RW(fod_circle);
 static DEVICE_ATTR_RO(fod_ready);
 static DEVICE_ATTR_RO(fod_brightness);
 static DEVICE_ATTR_RO(cell_id);
+static DEVICE_ATTR_ADMIN_RW(panel_refresh);
 
 static struct attribute *ana38407_bl_attrs[] = {
+	&dev_attr_panel_refresh.attr,
 	&dev_attr_fod_mode.attr,
 	&dev_attr_fod_circle.attr,
 	&dev_attr_fod_ready.attr,
@@ -1001,6 +1089,7 @@ static int ana38407_probe(struct mipi_dsi_device *dsi)
 	mutex_init(&ctx->lock);
 	INIT_DELAYED_WORK(&ctx->fod_watchdog, ana38407_fod_watchdog_work);
 	ctx->user_brightness = ANA38407_MAX_BRIGHTNESS;
+	ctx->refresh = 120;
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
