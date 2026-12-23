@@ -21,6 +21,7 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/firmware.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -97,8 +98,13 @@ struct ana38407 {
 	bool enabled;
 	bool fod_mode;
 	bool fod_circle;
-	/* panel refresh in Hz (VRR "PHS": 120 Hz drive, frames skipped) */
+	/* panel refresh in Hz (see ana38407_refresh) */
 	unsigned int refresh;
+	/* the DDIC is in its 60 Hz drive ("NS"): brightness needs GLUT rows */
+	bool ns;
+	/* 60 Hz gamma offsets (samsung/ana38407-amsa24vu05-glut60.bin) */
+	const struct firmware *glut;
+	bool glut_tried;
 	u8 id[3];
 	char cell_id[23];
 };
@@ -181,6 +187,11 @@ static int ana38407_write_brightness_locked(struct ana38407 *ctx, u16 brightness
 	return ret;
 }
 
+static const u8 *ana38407_glut_row(struct ana38407 *ctx, u16 wrdisbv, bool hbm);
+static void ana38407_write_glut(struct ana38407 *ctx,
+				struct mipi_dsi_multi_context *dsi_ctx,
+				const u8 *row);
+
 static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
@@ -190,6 +201,11 @@ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
 
 	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	/* 60 Hz drive: the gamma offsets of the HBM (or normal) level */
+	if (ctx->ns)
+		ana38407_write_glut(ctx, &dsi_ctx,
+				    enable ? ana38407_glut_row(ctx, ANA38407_FOD_BRIGHTNESS, true)
+					   : ana38407_glut_row(ctx, ctx->user_brightness, false));
 	if (enable) {
 		/* Revision-D optical FOD + FlatZ sequence from Samsung's panel data. */
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x53, 0xe0);
@@ -214,45 +230,180 @@ static int ana38407_write_fod_locked(struct ana38407 *ctx, bool enable)
 }
 
 /*
- * Refresh rate, from VRR_SETTING in Samsung's panel data: the DDIC keeps its
- * 120 Hz drive (0x60 = 0x00, "HS") and repeats each frame DD + 1 times
- * ("PHS" modes), so the host timing and the gamma (no GLUT offset outside
- * 60HS/30HS) stay as at 120 Hz and the change needs no mode-set.
+ * Refresh rate, from VRR_SETTING and GLUT_SETTING in Samsung's panel data.
+ * The host timing stays the 120 Hz one (the modes only lengthen the vertical
+ * front porch), so the change needs no mode-set.
+ *
+ *  - "PHS" (0x60 = 0x00): the DDIC keeps its 120 Hz drive and repeats each
+ *    frame DD + 1 times.  Same gamma as at 120 Hz, but no power saved: the
+ *    OLED is still driven 120 times a second.
+ *  - "HS" at 60 Hz (0x60 = 0x10, B9 AA AA AA AA): the DDIC really drives at
+ *    60 Hz (30 Hz: every frame twice).  Its gamma then needs an offset for
+ *    the brightness level (GLUT, EB/EC), from the stock panel data converted
+ *    by scripts/gts9p/make-panel-glut.py.  Without that file 60/30 Hz fall
+ *    back to PHS.
  */
 static const struct {
 	unsigned int hz;
-	u8 skip;
+	u8 phs_skip;	/* DD in the 120 Hz drive */
+	s8 ns_skip;	/* DD in the 60 Hz drive, -1: PHS only */
 } ana38407_refresh[] = {
-	{ 120, 0x00 }, { 60, 0x01 }, { 30, 0x03 }, { 24, 0x04 }, { 10, 0x0b },
+	{ 120, 0x00, -1 }, { 60, 0x01, 0x00 }, { 30, 0x03, 0x01 },
+	{ 24, 0x04, -1 }, { 10, 0x0b, -1 },
 };
 
-static int ana38407_refresh_skip(unsigned int hz)
+#define ANA38407_GLUT_FW	"samsung/ana38407-amsa24vu05-glut60.bin"
+#define ANA38407_GLUT_HDR	9
+#define ANA38407_GLUT_EB	110
+#define ANA38407_GLUT_EC	82
+#define ANA38407_GLUT_NORMAL	256	/* levels 0..255; HBM levels follow */
+
+static int ana38407_refresh_index(unsigned int hz)
 {
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(ana38407_refresh); i++)
 		if (ana38407_refresh[i].hz == hz)
-			return ana38407_refresh[i].skip;
+			return i;
 	return -EINVAL;
+}
+
+static int ana38407_refresh_skip(unsigned int hz)
+{
+	int i = ana38407_refresh_index(hz);
+
+	return i < 0 ? i : ana38407_refresh[i].phs_skip;
+}
+
+static unsigned int ana38407_glut_levels(const struct firmware *fw)
+{
+	unsigned int n;
+
+	if (!fw || fw->size < ANA38407_GLUT_HDR || memcmp(fw->data, "A38G", 4) ||
+	    fw->data[4] != 1 || fw->data[7] != ANA38407_GLUT_EB ||
+	    fw->data[8] != ANA38407_GLUT_EC)
+		return 0;
+	n = fw->data[5] | fw->data[6] << 8;
+	if (n <= ANA38407_GLUT_NORMAL || fw->size != ANA38407_GLUT_HDR + n * 2 +
+	    n * (ANA38407_GLUT_EB + ANA38407_GLUT_EC))
+		return 0;
+	return n;
+}
+
+/* Loaded on the first 60 Hz request (process context), kept until removal. */
+static bool ana38407_glut_ready(struct ana38407 *ctx)
+{
+	if (!ctx->glut_tried) {
+		ctx->glut_tried = true;
+		if (request_firmware(&ctx->glut, ANA38407_GLUT_FW, &ctx->dsi->dev))
+			ctx->glut = NULL;
+		if (ctx->glut && !ana38407_glut_levels(ctx->glut)) {
+			dev_warn(&ctx->dsi->dev, "%s: not a gamma offset table\n",
+				 ANA38407_GLUT_FW);
+			release_firmware(ctx->glut);
+			ctx->glut = NULL;
+		}
+		if (!ctx->glut)
+			dev_info(&ctx->dsi->dev, "no %s: 60/30 Hz repeat frames at the 120 Hz drive\n",
+				 ANA38407_GLUT_FW);
+	}
+	return ctx->glut;
+}
+
+/* The GLUT row for a WRDISBV value: the highest level at or below it. */
+static const u8 *ana38407_glut_row(struct ana38407 *ctx, u16 wrdisbv, bool hbm)
+{
+	const u8 *data = ctx->glut->data;
+	unsigned int n = ana38407_glut_levels(ctx->glut);
+	unsigned int first = hbm ? ANA38407_GLUT_NORMAL : 0;
+	unsigned int last = hbm ? n : ANA38407_GLUT_NORMAL;
+	unsigned int i, level = first;
+
+	for (i = first; i < last; i++) {
+		u16 w = data[ANA38407_GLUT_HDR + 2 * i] |
+			data[ANA38407_GLUT_HDR + 2 * i + 1] << 8;
+
+		if (w > wrdisbv)
+			break;
+		level = i;
+	}
+	return data + ANA38407_GLUT_HDR + 2 * n +
+	       level * (ANA38407_GLUT_EB + ANA38407_GLUT_EC);
+}
+
+/* GLUT_SETTING: the 60 Hz offsets for the brightness, or none (120 Hz). */
+static void ana38407_write_glut(struct ana38407 *ctx,
+				struct mipi_dsi_multi_context *dsi_ctx,
+				const u8 *row)
+{
+	u8 eb[1 + ANA38407_GLUT_EB] = { 0xeb };
+	u8 ec[1 + ANA38407_GLUT_EC] = { 0xec };
+
+	if (row) {
+		memcpy(eb + 1, row, ANA38407_GLUT_EB);
+		memcpy(ec + 1, row + ANA38407_GLUT_EB, ANA38407_GLUT_EC);
+	}
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x91, 0xeb);
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, eb, sizeof(eb));
+	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, ec, sizeof(ec));
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xeb, 0x02);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x26, 0x93);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x93, 0x20);
+}
+
+static const u8 *ana38407_current_glut_row(struct ana38407 *ctx)
+{
+	if (ctx->fod_mode)
+		return ana38407_glut_row(ctx, ANA38407_FOD_BRIGHTNESS, true);
+	return ana38407_glut_row(ctx, ctx->user_brightness, false);
+}
+
+/* With the 60 Hz drive on, before every brightness write (BRIGHTNESS_SETTING). */
+static int ana38407_update_glut_locked(struct ana38407 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	unsigned long mode_flags = ctx->dsi->mode_flags;
+
+	if (!ctx->ns)
+		return 0;
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	ana38407_write_glut(ctx, &dsi_ctx, ana38407_current_glut_row(ctx));
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	ctx->dsi->mode_flags = mode_flags;
+	return dsi_ctx.accum_err;
 }
 
 static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	unsigned long mode_flags = ctx->dsi->mode_flags;
-	int skip = ana38407_refresh_skip(hz);
+	int i = ana38407_refresh_index(hz);
+	bool ns;
+	u8 skip;
 
-	if (skip < 0)
-		return skip;
+	if (i < 0)
+		return i;
+	ns = ana38407_refresh[i].ns_skip >= 0 && ana38407_glut_ready(ctx);
+	skip = ns ? ana38407_refresh[i].ns_skip : ana38407_refresh[i].phs_skip;
+
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0x5a, 0x5a);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x60, 0x00);
+	/* gamma first, as in BRIGHTNESS_SETTING */
+	if (ns != ctx->ns || ns) {
+		ctx->ns = ns;
+		ana38407_write_glut(ctx, &dsi_ctx, ns ? ana38407_current_glut_row(ctx) : NULL);
+	}
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0x60, ns ? 0x10 : 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x13, 0xdd);
-	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0xdd, (u8)skip);
-	/* revision D on (both panels): B9 as for every mode but 60HS/30HS */
+	mipi_dsi_dcs_write_var_seq_multi(&dsi_ctx, 0xdd, skip);
+	/* revision D on (both panels) */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x10, 0xb9);
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0x80, 0x00, 0x00, 0x00);
+	if (ns)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0xaa, 0xaa, 0xaa, 0xaa);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb9, 0x80, 0x00, 0x00, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf1, 0xa5, 0xa5);
 	ctx->dsi->mode_flags = mode_flags;
@@ -618,6 +769,7 @@ static int ana38407_unprepare(struct drm_panel *panel)
 	ret = ana38407_sleep_in(ctx);
 	ctx->enabled = false;
 	ctx->prepared = false;
+	ctx->ns = false;	/* the DDIC starts again in its 120 Hz drive */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	regulator_bulk_disable(ARRAY_SIZE(ana38407_supplies), ctx->supplies);
 
@@ -790,8 +942,12 @@ static int ana38407_bl_update(struct backlight_device *bl)
 
 	mutex_lock(&ctx->lock);
 	ctx->user_brightness = brightness;
-	if (ctx->prepared && !ctx->fod_mode)
-		ret = ana38407_write_brightness_locked(ctx, brightness);
+	if (ctx->prepared && !ctx->fod_mode) {
+		/* 60 Hz drive: the level's gamma offsets come first */
+		ret = ana38407_update_glut_locked(ctx);
+		if (!ret)
+			ret = ana38407_write_brightness_locked(ctx, brightness);
+	}
 	mutex_unlock(&ctx->lock);
 
 	return ret;
@@ -1176,6 +1332,7 @@ static void ana38407_remove(struct mipi_dsi_device *dsi)
 		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", ret);
 
 	drm_panel_remove(&ctx->panel);
+	release_firmware(ctx->glut);
 }
 
 static const struct of_device_id ana38407_of_match[] = {
