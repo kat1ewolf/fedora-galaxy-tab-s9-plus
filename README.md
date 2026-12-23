@@ -40,7 +40,7 @@ like any Fedora system.
 | USB host                                                          |      ✅ | Keyboards, mice and storage                                                                 |
 | USB-C DisplayPort                                                 |      ✅ | External displays; audio over DisplayPort untested                                          |
 | microSD                                                           |      ✅ | Works as expected, mounts as a volume                                                       |
-| NPU, virtual machines                                             |      ❓ | Untested                                                                                    |
+| NPU, virtual machines                                             |     🟡 | The NPU's DSP starts on demand; nothing uses it yet. Virtual machines untested              |
 | GPS                                                               |      ✅ | Works in linux apps and android apps                                                        |
 
 ✅ working on the physical tablet · 🟡 partly working or still being
