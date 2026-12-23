@@ -1,6 +1,14 @@
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
-@@ -249,6 +249,35 @@
+@@ -16,6 +16,7 @@
+ #include "dpu_trace.h"
+ #include "dpu_crtc.h"
+ #include "dpu_core_perf.h"
++#include "dpu_encoder.h"
+ 
+ /**
+  * enum dpu_perf_mode - performance tuning mode
+@@ -249,6 +250,46 @@
  	return ret;
  }
  
@@ -16,6 +24,17 @@
 +module_param(dpu_idle_release, bool, 0644);
 +MODULE_PARM_DESC(dpu_idle_release,
 +		 "Drop DPU bandwidth and core clock while a command-mode display is idle (default: off, under test)");
++
++/* Only command-mode encoders: a video-mode panel fetches every frame. */
++static bool dpu_core_perf_cmd_only(struct drm_crtc *crtc)
++{
++	struct drm_encoder *encoder;
++
++	drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask)
++		if (dpu_encoder_get_intf_mode(encoder) != INTF_MODE_CMD)
++			return false;
++	return true;
++}
 +
 +static void dpu_core_perf_idle_clk(struct dpu_kms *kms, struct dpu_crtc *dpu_crtc)
 +{
@@ -36,7 +55,19 @@
  /**
   * dpu_core_perf_crtc_release_bw() - request zero bandwidth
   * @crtc: pointer to a crtc
-@@ -274,11 +303,14 @@
+@@ -270,15 +311,25 @@
+ 	kms = _dpu_crtc_get_kms(crtc);
+ 	dpu_crtc = to_dpu_crtc(crtc);
+ 
+-	if (atomic_dec_return(&kms->bandwidth_ref) > 0)
++	/*
++	 * bandwidth_ref is also taken by every atomic check, including test-only
++	 * ones that never become a frame, so it does not come back to zero on a
++	 * running desktop; with dpu_idle_release a command-mode CRTC whose last
++	 * pending frame is done releases regardless.
++	 */
++	if (atomic_dec_return(&kms->bandwidth_ref) > 0 &&
++	    !(READ_ONCE(dpu_idle_release) && dpu_core_perf_cmd_only(crtc)))
  		return;
  
  	/* Release the bandwidth */
