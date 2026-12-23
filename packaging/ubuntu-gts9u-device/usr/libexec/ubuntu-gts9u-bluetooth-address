@@ -44,21 +44,33 @@ deadline=30
 
 log() { echo "ubuntu-gts9u-bluetooth-address: $*" >&2; }
 
+# The Qualcomm UART controller, whatever its index: a re-probe (below, or by
+# hand) brings it back as hci1, hci2...
+uart_hci() {
+	for d in /sys/class/bluetooth/hci*; do
+		case "$(readlink -f "$d/device/driver" 2>/dev/null)" in
+			*/hci_uart_qca) echo "${d##*/}"; return 0 ;;
+		esac
+	done
+	return 1
+}
+hci=hci0
+
 current_address() {
 	# ioctl, not the management socket: cannot block.
-	timeout 5 hciconfig hci0 2>/dev/null | \
+	timeout 5 hciconfig "$hci" 2>/dev/null | \
 		sed -n 's/.*BD Address: \([0-9A-Fa-f:]*\).*/\1/p' | head -1
 }
 
 # --- wait for the controller to exist at all ---------------------------------
 i=0
 while [ "$i" -lt "$deadline" ]; do
-	[ -d /sys/class/bluetooth/hci0 ] && break
+	hci=$(uart_hci) && break
 	sleep 1
 	i=$((i + 1))
 done
-if [ ! -d /sys/class/bluetooth/hci0 ]; then
-	log 'hci0 never appeared; leaving Bluetooth alone'
+if ! hci=$(uart_hci); then
+	log 'the Bluetooth controller never appeared; leaving Bluetooth alone'
 	exit 0
 fi
 
@@ -100,18 +112,43 @@ if [ "$(current_address)" = "$address" ]; then
 	exit 0
 fi
 
+# Re-probe the UART controller (power, firmware, setup, as at boot).  When
+# the address is set the controller re-initialises, and if that overlaps the
+# Wi-Fi firmware booting on the same WCN6855 it can stop answering HCI
+# commands ("command 0x1003 tx timeout", 2026-12-23): it then stays
+# unconfigured until reprobed.
+reprobe() {
+	drv=/sys/bus/serial/drivers/hci_uart_qca
+	for dev in "$drv"/serial*; do
+		[ -e "$dev" ] || continue
+		dev=${dev##*/}
+		log "re-probing the Bluetooth controller ($dev)"
+		echo "$dev" > "$drv/unbind" 2>/dev/null
+		sleep 2
+		echo "$dev" > "$drv/bind" 2>/dev/null
+	done
+	i=0
+	while [ "$i" -lt "$deadline" ]; do
+		hci=$(uart_hci) && btmgmt_ config | grep -q "^$hci:" && return 0
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
 # --- wait for the management interface to accept the controller --------------
 i=0
 while [ "$i" -lt "$deadline" ]; do
-	if btmgmt_ config | grep -q '^hci0:'; then
+	hci=$(uart_hci) || hci=hci0
+	if btmgmt_ config | grep -q "^$hci:"; then
 		break
 	fi
 	sleep 1
 	i=$((i + 1))
 done
 
-if ! btmgmt_ config | grep -q '^hci0:'; then
-	log 'hci0 is not in the unconfigured list; not forcing an address'
+if ! btmgmt_ config | grep -q "^$hci:"; then
+	log "$hci is not in the unconfigured list; not forcing an address"
 	exit 0
 fi
 
@@ -127,8 +164,9 @@ fi
 # in four).  Each attempt waits 10 s.
 i=0
 attempt=1
+reprobes=0
 while [ "$attempt" -le 3 ]; do
-	btmgmt_ --index 0 public-addr "$address" >/dev/null
+	btmgmt_ --index "${hci#hci}" public-addr "$address" >/dev/null
 	j=0
 	while [ "$j" -lt 10 ]; do
 		[ "$(current_address)" = "$address" ] && break 2
@@ -138,16 +176,22 @@ while [ "$attempt" -le 3 ]; do
 	done
 	log "attempt $attempt: the address did not take yet"
 	attempt=$((attempt + 1))
+	# Out of attempts with a controller that stopped answering: re-probe it
+	# and start again (twice at most).
+	if [ "$attempt" -gt 3 ] && [ "$reprobes" -lt 2 ] && reprobe; then
+		reprobes=$((reprobes + 1))
+		attempt=1
+	fi
 done
 
 now=$(current_address)
 if [ "$now" = "$address" ]; then
-	log "applied the native address after ${i}s; hci0 is now $now"
+	log "applied the native address after ${i}s; $hci is now $now"
 	# BlueZ 5.88 (Fedora 45) keeps the controller it adopted with the null
 	# address, where 5.72 picked the change up by itself.  Restart it once;
 	# --no-block because this unit is ordered after bluetooth.service.
 	systemctl --no-block try-restart bluetooth.service
 else
-	log "the address did not take; hci0 is still $now"
+	log "the address did not take; $hci is still $now"
 fi
 exit 0
