@@ -281,6 +281,10 @@ apply_unless 'release_votes_in_sleep' \
 	sound/soc/codecs/lpass-va-macro.c lpass-va-macro-release-votes-in-sleep.patch
 apply_unless 'release_votes_when_idle' \
 	sound/soc/codecs/lpass-va-macro.c lpass-va-macro-release-votes-when-idle.patch
+apply_unless 'sleep_forced' \
+	sound/soc/codecs/lpass-va-macro.c lpass-va-macro-sleep-runtime-pm.patch
+apply_unless 'never answers' \
+	sound/soc/qcom/qdsp6/q6apm.c q6apm-no-probe-state-query.patch
 apply_unless 'release_in_sleep' \
 	drivers/tty/serial/qcom_geni_serial.c geni-serial-release-in-sleep.patch
 apply_unless 'qcom,no-auto-boot' \

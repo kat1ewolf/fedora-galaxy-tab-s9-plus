@@ -1,0 +1,55 @@
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -230,6 +230,7 @@
+ 	u8 dmic_6_7_clk_div;
+ 	bool votes_released;
+ 	bool idle_votes_released;
++	bool sleep_forced;	/* runtime PM forced off for system sleep */
+ };
+ 
+ #define to_va_macro(_hw) container_of(_hw, struct va_macro, hw)
+@@ -1811,6 +1812,8 @@
+ 	ret = pm_runtime_force_suspend(dev);
+ 	if (ret)
+ 		return ret;
++	/* runtime PM is now disabled: the resume must enable it again */
++	va->sleep_forced = true;
+ 	if (va->idle_votes_released)
+ 		return 0;	/* already dropped by the runtime suspend */
+ 	clk_disable_unprepare(va->dcodec);
+@@ -1824,17 +1827,26 @@
+ 	struct va_macro *va = dev_get_drvdata(dev);
+ 	int ret;
+ 
+-	if (!va->votes_released)
++	if (!va->sleep_forced)
+ 		return 0;
+-	ret = clk_prepare_enable(va->macro);
+-	if (ret)
+-		return ret;
+-	ret = clk_prepare_enable(va->dcodec);
+-	if (ret) {
+-		clk_disable_unprepare(va->macro);
+-		return ret;
++	/*
++	 * Also when the votes were already dropped by the runtime suspend:
++	 * returning without pm_runtime_force_resume() left runtime PM disabled
++	 * until reboot (every resume -EACCES: no VA capture, clk_summary
++	 * unreadable through the macro's fsgen clock).
++	 */
++	if (va->votes_released) {
++		ret = clk_prepare_enable(va->macro);
++		if (ret)
++			return ret;
++		ret = clk_prepare_enable(va->dcodec);
++		if (ret) {
++			clk_disable_unprepare(va->macro);
++			return ret;
++		}
++		va->votes_released = false;
+ 	}
+-	va->votes_released = false;
++	va->sleep_forced = false;
+ 	return pm_runtime_force_resume(dev);
+ }
+ 

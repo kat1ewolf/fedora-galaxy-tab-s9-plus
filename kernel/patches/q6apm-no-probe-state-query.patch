@@ -1,0 +1,16 @@
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -883,7 +883,12 @@
+ 
+ 	g_apm = apm;
+ 
+-	q6apm_get_apm_state(apm);
++	/*
++	 * No state query here: the SM-X810's ADSP never answers
++	 * APM_CMD_GET_SPF_STATE, so it cost 5 s ("CMD timeout for [1001021]")
++	 * in every boot's sound card probe, and the result was only kept for
++	 * q6apm_is_adsp_ready(), which queries again itself.
++	 */
+ 
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+ 	if (ret < 0) {

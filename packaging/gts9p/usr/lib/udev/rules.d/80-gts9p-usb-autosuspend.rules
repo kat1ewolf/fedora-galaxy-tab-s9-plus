@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Let the USB-C controller runtime-suspend with nothing attached: left at
+# "on" it kept the USB3 PHY, its clocks and the XO clkrefs running all day
+# (no CXSD with the screen off).  It resumes for a cable (adb and MTP
+# tested; host devices not yet).
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="a600000.usb", ATTR{power/control}="auto"
