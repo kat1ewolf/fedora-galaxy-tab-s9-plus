@@ -252,6 +252,15 @@ static const struct {
 	{ 24, 0x04, -1 }, { 10, 0x0b, -1 },
 };
 
+/*
+ * At low brightness the 60 Hz drive tints the picture cyan (seen at WRDISBV
+ * 20-160, gone at 320), and the GLUT offsets change nothing visible (the
+ * level's row, none and the full-brightness row all looked the same).  Use
+ * it from 320 up, back to frame repeat below 280.
+ */
+#define ANA38407_NS_ENTER	320
+#define ANA38407_NS_LEAVE	280
+
 #define ANA38407_GLUT_FW	"samsung/ana38407-amsa24vu05-glut60.bin"
 #define ANA38407_GLUT_HDR	9
 #define ANA38407_GLUT_EB	110
@@ -393,7 +402,9 @@ static int ana38407_write_refresh_locked(struct ana38407 *ctx, unsigned int hz)
 
 	if (i < 0)
 		return i;
-	ns = ana38407_refresh[i].ns_skip >= 0 && ana38407_glut_ready(ctx);
+	ns = ana38407_refresh[i].ns_skip >= 0 && ana38407_glut_ready(ctx) &&
+	     (ctx->fod_mode || ctx->user_brightness >=
+	      (ctx->ns ? ANA38407_NS_LEAVE : ANA38407_NS_ENTER));
 	skip = ns ? ana38407_refresh[i].ns_skip : ana38407_refresh[i].phs_skip;
 
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -952,8 +963,18 @@ static int ana38407_bl_update(struct backlight_device *bl)
 	mutex_lock(&ctx->lock);
 	ctx->user_brightness = brightness;
 	if (ctx->prepared && !ctx->fod_mode) {
-		/* 60 Hz drive: the level's gamma offsets come first */
-		ret = ana38407_update_glut_locked(ctx);
+		bool want_ns = brightness >= (ctx->ns ? ANA38407_NS_LEAVE : ANA38407_NS_ENTER);
+
+		/*
+		 * At 60/30 Hz, crossing the brightness threshold switches the
+		 * drive (and its gamma); otherwise the level's gamma offsets
+		 * come first.
+		 */
+		if (ctx->enabled && want_ns != ctx->ns &&
+		    ana38407_refresh[ana38407_refresh_index(ctx->refresh)].ns_skip >= 0)
+			ret = ana38407_write_refresh_locked(ctx, ctx->refresh);
+		else
+			ret = ana38407_update_glut_locked(ctx);
 		if (!ret)
 			ret = ana38407_write_brightness_locked(ctx, brightness);
 	}
