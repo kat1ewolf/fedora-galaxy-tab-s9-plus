@@ -1,0 +1,10 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Fedora's two gschema overrides and our patch live in
+# packaging/gnome-settings-daemon (beside the Ubuntu port's older patches,
+# which this package does not use).
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+src=$repo/packaging/gnome-settings-daemon
+cp "$src"/org.gnome.settings-daemon.plugins.{housekeeping,power}.gschema.override \
+   "$src"/gsd-power-ambient-dark-and-sensor-restart.patch "${1:?OUTDIR}/"
