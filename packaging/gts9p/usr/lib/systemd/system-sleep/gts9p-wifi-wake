@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# After a wake by an incoming connection, sleep again when it is over
+# (gts9p-wifi-wake).
+[ "$1" = post ] && [ -e /var/lib/gts9p-wifi/keep-in-sleep ] && exec /usr/libexec/gts9p-wifi-wake check
+exit 0

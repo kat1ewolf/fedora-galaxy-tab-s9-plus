@@ -35,6 +35,20 @@ ath11k_phys() {
 	done
 }
 
+# Wake on an incoming TCP connection too (a SYN to this tablet: ssh, a file
+# share), not only on a magic packet.  Patterns start at the Ethertype
+# (offset 12): IPv4 without options (0x45), protocol 6 at byte 23, TCP flags
+# at byte 47; IPv6 next header 6 at byte 20, flags at byte 67.  Flags 0x02
+# (SYN) and 0xc2 (SYN with ECN).  Only frames addressed to the tablet reach
+# the filter.  gts9p-wifi-wake puts it back to sleep once they are over.
+wild() { i=0; while [ $i -lt "$1" ]; do printf -- '-:'; i=$((i + 1)); done; }
+syn_patterns() {
+	for flags in 02 c2; do
+		printf '12+08:00:45:%s06:%s%s ' "$(wild 8)" "$(wild 23)" "$flags"
+		printf '12+86:dd:%s06:%s%s ' "$(wild 6)" "$(wild 46)" "$flags"
+	done
+}
+
 set_param() {
 	[ -w "$1" ] && printf '%s\n' "$2" > "$1" 2>/dev/null
 }
@@ -61,7 +75,9 @@ apply() {
 	set_param "$SYS/module/ath11k/parameters/drv_sleep" $want
 	for phy in $(ath11k_phys); do
 		if [ $want = Y ]; then
-			iw phy "$phy" wowlan enable magic-packet disconnect 2>/dev/null ||
+			# shellcheck disable=SC2046
+			iw phy "$phy" wowlan enable magic-packet disconnect \
+				patterns $(syn_patterns) 2>/dev/null ||
 				note "could not set the WoWLAN triggers of $phy"
 		else
 			iw phy "$phy" wowlan disable 2>/dev/null || true

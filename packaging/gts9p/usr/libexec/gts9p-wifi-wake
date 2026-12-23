@@ -1,0 +1,95 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Back to sleep after a wake by an incoming connection (the TCP SYN wake
+# patterns of gts9p-wifi-sleep).  The display stays off; the tablet stays
+# awake while a connection to one of its listening ports is open (ssh, a
+# file share) and sleeps again once none has been open for IDLE seconds.
+# The display GNOME turns on at the resume is turned off again; turning it on
+# afterwards (power key, double tap), a sleep inhibitor, or a wake for any other reason
+# (power key, magic packet, alarm) leaves the tablet awake as usual.
+#
+#   gts9p-wifi-wake check    from the system-sleep hook: start the watch if
+#                            the Wi-Fi chip woke us on a pattern match
+#   gts9p-wifi-wake watch    the watch itself (its own unit)
+set -u
+IDLE=${GTS9P_WIFI_WAKE_IDLE:-30}
+FIRST=${GTS9P_WIFI_WAKE_FIRST:-60}	# for the client's SYN retransmit to connect
+STEP=5
+
+note() { logger -t gts9p-wifi-wake "$1" 2>/dev/null || true; }
+
+display_on() {
+	for s in /sys/class/drm/card*-DSI-*/dpms; do
+		[ "$(cat "$s" 2>/dev/null)" = On ] && return 0
+	done
+	return 1
+}
+
+# GNOME turns the display on at every resume: turn it off again through the
+# active graphical session's Mutter (PowerSaveMode 3).
+display_off() {
+	for sid in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+		[ "$(loginctl show-session "$sid" -p Active --value)" = yes ] || continue
+		[ "$(loginctl show-session "$sid" -p Type --value)" = wayland ] || continue
+		user=$(loginctl show-session "$sid" -p Name --value)
+		uid=$(id -u "$user") || continue
+		runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+			gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+			--object-path /org/gnome/Mutter/DisplayConfig \
+			--method org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig \
+			PowerSaveMode "<int32 3>" >/dev/null 2>&1 && return 0
+	done
+	return 1
+}
+
+# An established TCP connection whose local port is one we listen on.
+inbound() {
+	ss -Htln 2>/dev/null | awk '{print $4}' | sed 's/.*://' | sort -u > /run/gts9p-wifi-wake.ports
+	ss -Htn state established 2>/dev/null | awk '{print $3}' | sed 's/.*://' |
+		grep -qxFf /run/gts9p-wifi-wake.ports
+}
+
+case "${1:-}" in
+check)
+	# the wake reason ath11k logged in this resume (after the last entry)
+	reason=$(dmesg 2>/dev/null | awk '/PM: suspend entry/{r=""} /wow wakeup host reason/{r=$NF} END{print r}')
+	[ "$reason" = WOW_REASON_PATTERN_MATCH_FOUND ] || exit 0
+	systemd-run --no-block --collect --unit=gts9p-wifi-wake "$0" watch >/dev/null 2>&1
+	;;
+watch)
+	note "woken by an incoming connection: sleeping again when it is over"
+	# the display that GNOME turned on at the resume
+	i=0
+	while [ $i -lt 10 ] && ! display_on; do sleep 0.5; i=$((i + 1)); done
+	display_off || note "could not turn the display off"
+	i=0
+	while [ $i -lt 10 ] && display_on; do sleep 0.5; i=$((i + 1)); done
+	# on again from here on: someone is using the tablet
+	waited=0
+	quiet=0
+	while sleep "$STEP"; do
+		waited=$((waited + STEP))
+		if display_on; then
+			note "display on: staying awake"
+			exit 0
+		fi
+		if inbound; then
+			quiet=0
+		else
+			quiet=$((quiet + STEP))
+		fi
+		if [ "$waited" -ge "$FIRST" ] && [ "$quiet" -ge "$IDLE" ]; then
+			note "no incoming connection for ${quiet} s: sleeping"
+			# honours sleep inhibitors; an inhibited sleep just keeps us awake
+			systemctl suspend 2>/dev/null || exit 0
+			exit 0
+		fi
+	done
+	;;
+*)
+	echo "usage: gts9p-wifi-wake check|watch" >&2
+	exit 2
+	;;
+esac
+exit 0
