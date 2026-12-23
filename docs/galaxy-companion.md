@@ -91,13 +91,16 @@ kernel before it saves Android's set.
 
 Feature `sensors` (S9+ profile). `galaxy_companion/sensors.py` runs one
 `ssccli --sensor <name>` process per sensor (compass, accelerometer,
-magnetometer) while the page is shown and parses its measurement lines;
-a stream that a suspend ends is restarted after 3 s. Screen orientation and
-ambient light come from iio-sensor-proxy (`net.hadess.SensorProxy`), the
-source GNOME itself uses. `sensors_page.py` draws the compass rose (it
-turns so its N points to magnetic north; the marker at the top is the
-tablet's top edge) and refreshes labels at 5 Hz and the dial at 10 Hz.
-The gyroscope is deferred (not exposed by ssccli or iio-sensor-proxy); the
-light row reads "Not available" while the S9+'s light stream delivers
-nothing. Tests: `scripts/test-sensors.py` (parsing, compass points, the
-stream runner with a fake command, the profile).
+gyroscope, magnetometer) while the page is shown and parses its
+measurement lines; a stream that a suspend ends is restarted after 3 s.
+Screen orientation and ambient light come from iio-sensor-proxy
+(`net.hadess.SensorProxy`), the source GNOME itself uses.
+`sensors_page.py` draws the compass rose (it turns so its N points to
+magnetic north; the marker at the top is the tablet's top edge) and
+refreshes labels at 5 Hz and the dial at 10 Hz. The gyroscope's X, Y, Z
+and rotation speed are shown in °/s, converted from the SSC's rad/s (the
+parser ignores the unit label, which libssc 0.4.4 printed as "m/s" and
+0.4.4-2.gts9p prints as "rad/s"). The light row reads "Not available"
+while the S9+'s light stream delivers nothing. Tests:
+`scripts/test-sensors.py` (parsing, compass points, the stream runner with
+a fake command, the profile).
