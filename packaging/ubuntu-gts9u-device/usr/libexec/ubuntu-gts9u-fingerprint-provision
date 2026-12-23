@@ -14,8 +14,10 @@ carries all of it.  This helper reads it from the tablet itself, read-only:
   `ro,noload`; it is never written; `efs` is tried as a fallback);
 - the SPU daemons and the Android libraries they link against from the
   `vendor`, `system` and `system_ext` logical partitions inside `super`
-  (read-only loop mounts resolved from the LP metadata; nothing in `super`
-  is modified), including the Bionic linker from the `com.android.runtime`
+  (read-only loop mounts resolved from the LP metadata, or a read-only
+  device-mapper `linear` device when a partition is split into several
+  extents; nothing in `super` is modified), including the Bionic linker from
+  the `com.android.runtime`
   APEX and the VNDK 33 `libcrypto`, `libdmabufheap` and `libion` from the
   `com.android.vndk.v33` APEX, which is where the validated hand-assembled
   runtime took them from;
@@ -87,6 +89,8 @@ EFS_CALIBRATION_PATTERNS = (EFS_CALIBRATION,
                             'biometrics/**/egis_calibration*.bin',
                             'biometrics/**/*calibration_data*.bin')
 EFS_OPTICAL_PATTERNS = (EFS_OPTICAL, 'biometrics/**/egoptbds*.dat')
+# Where `dmsetup create` publishes a multi-extent logical partition.
+DEV_MAPPER = Path('/dev/mapper')
 
 # Runtime files, relative to the runtime root, and where Android keeps them.
 # The bootstrap Bionic copies exist on every Android 10+ system image for
@@ -267,6 +271,29 @@ class Mount:
         self.image = image      # a filesystem image file (an APEX payload)
         self.target = None
         self.loop = None
+        self.dm = None
+
+    def _assemble(self, device):
+        """Map a logical partition that `super` holds in several extents as
+        one read-only device-mapper `linear` device, as Android itself does."""
+        _kind, ranges, name = self.extent
+        # Named after the mount root: gts9p-firmware-provision loads these
+        # helpers with its own, so neither removes the other's mapping as stale.
+        dm_name = '%s-%s' % (MOUNT_ROOT.name, name)
+        table = dm_linear_table(os.path.realpath(device), ranges, name)
+        try:
+            subprocess.run(['dmsetup', 'remove', dm_name], capture_output=True)
+            run(['dmsetup', 'create', '--readonly', dm_name], input=table)
+        except (OSError, subprocess.CalledProcessError) as error:
+            detail = getattr(error, 'stderr', None) or str(error)
+            raise ProvisionError('cannot map %s read-only: %s' % (name, detail.strip()))
+        self.dm = dm_name
+        node = DEV_MAPPER / dm_name
+        for _ in range(50):
+            if node.exists():
+                return str(node)
+            time.sleep(0.1)
+        raise ProvisionError('%s did not appear' % node)
 
     def __enter__(self):
         if self.image:
@@ -279,7 +306,18 @@ class Mount:
             source = str(device)
             target = MOUNT_ROOT / (self.label if not self.extent else self.extent[2])
         target.mkdir(parents=True, exist_ok=True)
-        if self.extent or self.image:
+        if self.extent and self.extent[0] == 'dm':
+            try:
+                source = self._assemble(source)
+                fstype = detect_filesystem(source)
+            except (ProvisionError, OSError):
+                self._detach()
+                raise
+            if fstype == 'erofs':
+                subprocess.run(['modprobe', 'erofs'], capture_output=True)
+            self.fstype = fstype
+            self.options = 'ro,noload' if fstype == 'ext4' else 'ro'
+        elif self.extent or self.image:
             argv = ['losetup', '--read-only', '--find', '--show']
             if self.extent:
                 offset, length, _name = self.extent
@@ -304,6 +342,12 @@ class Mount:
         return target
 
     def _detach(self):
+        if self.dm:
+            result = subprocess.run(['dmsetup', 'remove', '--retry', self.dm],
+                                    capture_output=True, text=True)
+            if result.returncode:
+                log('warning: %s is still mapped: %s' % (self.dm, result.stderr.strip()))
+            self.dm = None
         if self.loop:
             subprocess.run(['losetup', '--detach', self.loop], capture_output=True)
             self.loop = None
@@ -328,11 +372,33 @@ def super_extent(name):
         blob = handle.read(LP_RESERVED + 2 * LP_GEOMETRY_SIZE + 2 * 65536)
     partitions = parse_lp_metadata(blob)
     found, ranges = select_logical(partitions, name)
+    if not ranges:
+        raise ProvisionError('%s has no extents' % found)
     if len(ranges) != 1:
-        raise ProvisionError('%s spans %d extents; refusing to assemble it'
-                             % (found, len(ranges)))
+        # One UI can leave its partitions in several pieces (seen on an
+        # SM-X810 on One UI 6.1.1: vendor 3, system 7, system_ext 3).  A loop device covers one byte range only.
+        log('%s spans %d extents; mapping them as one read-only device'
+            % (found, len(ranges)))
+        return 'dm', list(ranges), found
     offset, length = ranges[0]
     return offset, length, found
+
+
+def dm_linear_table(device, ranges, name):
+    """The device-mapper table that lays `ranges` of `device` end to end.
+
+    Each line is `start length linear device offset`, in 512-byte sectors.
+    LP extents are counted in 512-byte sectors too, so anything unaligned
+    means the metadata was misread."""
+    lines = []
+    start = 0
+    for offset, length in ranges:
+        if offset % LP_SECTOR or length % LP_SECTOR or length <= 0:
+            raise ProvisionError('%s has an extent that is not whole sectors' % name)
+        lines.append('%d %d linear %s %d' % (start, length // LP_SECTOR, device,
+                                             offset // LP_SECTOR))
+        start += length // LP_SECTOR
+    return ''.join(line + '\n' for line in lines)
 
 
 # --- validation -------------------------------------------------------------
