@@ -31,10 +31,13 @@
  static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
  		struct drm_atomic_commit *state)
  {
-@@ -967,6 +971,24 @@
- 		return;
- 	}
+@@ -985,6 +989,29 @@
+ 	dpu_core_perf_crtc_update(crtc, 1);
  
+ 	/*
++	 * After the perf update: with msm.dpu_idle_release the bandwidth vote
++	 * is 0 between frames, and the panel command is a DSI DMA read.
++	 */
 +	if (cstate->panel_switch_mode) {
 +		struct drm_panel *panel = dpu_crtc_panel(crtc->state);
 +		struct drm_encoder *enc;
@@ -53,10 +56,12 @@
 +				  drm_mode_vrefresh(&crtc->state->adjusted_mode), ret);
 +	}
 +
- 	WARN_ON(dpu_crtc->event);
- 	spin_lock_irqsave(&dev->event_lock, flags);
- 	dpu_crtc->event = crtc->state->event;
-@@ -1169,6 +1191,7 @@
++
++	/*
+ 	 * Final plane updates: Give each plane a chance to complete all
+ 	 *                      required writes/flushing before crtc's "flush
+ 	 *                      everything" call below.
+@@ -1169,6 +1196,7 @@
  
  	/* duplicate base helper */
  	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
@@ -64,7 +69,7 @@
  
  	return &cstate->base;
  }
-@@ -1564,6 +1587,64 @@
+@@ -1564,6 +1592,64 @@
  	return 0;
  }
  
@@ -129,7 +134,7 @@
  static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
  		struct drm_atomic_commit *state)
  {
-@@ -1579,6 +1660,8 @@
+@@ -1579,6 +1665,8 @@
  
  	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
  
