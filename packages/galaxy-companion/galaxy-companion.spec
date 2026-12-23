@@ -73,6 +73,7 @@ fi
 %{_unitdir}/galaxy-companion-*.service
 %{_userunitdir}/galaxy-companion-*
 %{_userunitdir}/graphical-session.target.d/50-galaxy-companion-adb-agent.conf
+%{_userunitdir}/graphical-session.target.d/50-galaxy-companion-idle-refresh.conf
 %{_udevrulesdir}/7*-galaxy-companion-*.rules
 %{_datadir}/applications/io.github.agcarbajo.GalaxyCompanion.desktop
 %{_datadir}/applications/io.github.agcarbajo.GalaxyCompanion.InstallApk.desktop
