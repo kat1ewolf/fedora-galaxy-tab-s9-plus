@@ -1,0 +1,123 @@
+--- a/include/drm/drm_panel.h
++++ b/include/drm/drm_panel.h
+@@ -108,6 +108,18 @@
+ 	int (*unprepare)(struct drm_panel *panel);
+ 
+ 	/**
++	 * @switch_mode:
++	 *
++	 * Optional: switch an enabled panel to one of its modes without a
++	 * mode-set.  Only offered between modes with the same clock, active
++	 * size and horizontal timing (a longer vertical blanking for a lower
++	 * refresh rate); the panel changes how it refreshes by itself.
++	 * Also called after a full mode-set, with the new mode.
++	 */
++	int (*switch_mode)(struct drm_panel *panel,
++			   const struct drm_display_mode *mode);
++
++	/**
+ 	 * @get_modes:
+ 	 *
+ 	 * Add modes to the connector that the panel is attached to
+@@ -332,6 +344,11 @@
+ 
+ void drm_panel_enable(struct drm_panel *panel);
+ void drm_panel_disable(struct drm_panel *panel);
++bool drm_panel_can_switch_mode(struct drm_panel *panel,
++			       const struct drm_display_mode *old_mode,
++			       const struct drm_display_mode *new_mode);
++int drm_panel_switch_mode(struct drm_panel *panel,
++			  const struct drm_display_mode *mode);
+ 
+ int drm_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector);
+ 
+--- a/drivers/gpu/drm/drm_panel.c
++++ b/drivers/gpu/drm/drm_panel.c
+@@ -339,6 +339,48 @@
+ EXPORT_SYMBOL(drm_panel_disable);
+ 
+ /**
++ * drm_panel_can_switch_mode - can the panel change modes without a mode-set
++ * @panel: DRM panel
++ * @old_mode: the current mode
++ * @new_mode: the requested mode
++ *
++ * True when the panel has a switch_mode op and the two modes differ only in
++ * their vertical blanking (same clock, active size and horizontal timing).
++ */
++bool drm_panel_can_switch_mode(struct drm_panel *panel,
++			       const struct drm_display_mode *old_mode,
++			       const struct drm_display_mode *new_mode)
++{
++	if (!panel || !panel->funcs || !panel->funcs->switch_mode)
++		return false;
++	return old_mode->clock == new_mode->clock &&
++	       old_mode->hdisplay == new_mode->hdisplay &&
++	       old_mode->hsync_start == new_mode->hsync_start &&
++	       old_mode->hsync_end == new_mode->hsync_end &&
++	       old_mode->htotal == new_mode->htotal &&
++	       old_mode->vdisplay == new_mode->vdisplay &&
++	       old_mode->flags == new_mode->flags;
++}
++EXPORT_SYMBOL(drm_panel_can_switch_mode);
++
++/**
++ * drm_panel_switch_mode - switch an enabled panel to a mode without a mode-set
++ * @panel: DRM panel
++ * @mode: the new mode
++ *
++ * Return: 0 on success (or when the panel has no switch_mode op), a negative
++ * error code otherwise.
++ */
++int drm_panel_switch_mode(struct drm_panel *panel,
++			  const struct drm_display_mode *mode)
++{
++	if (!panel || !panel->funcs || !panel->funcs->switch_mode)
++		return 0;
++	return panel->funcs->switch_mode(panel, mode);
++}
++EXPORT_SYMBOL(drm_panel_switch_mode);
++
++/**
+  * drm_panel_get_modes - probe the available display modes of a panel
+  * @panel: DRM panel
+  * @connector: DRM connector
+--- a/include/drm/drm_bridge.h
++++ b/include/drm/drm_bridge.h
+@@ -1600,7 +1600,13 @@
+ struct drm_bridge *drmm_panel_bridge_add(struct drm_device *drm,
+ 					     struct drm_panel *panel);
+ struct drm_connector *drm_panel_bridge_connector(struct drm_bridge *bridge);
++struct drm_panel *drm_panel_bridge_get_panel(struct drm_bridge *bridge);
+ #else
++static inline struct drm_panel *drm_panel_bridge_get_panel(struct drm_bridge *bridge)
++{
++	return NULL;
++}
++
+ static inline bool drm_bridge_is_panel(const struct drm_bridge *bridge)
+ {
+ 	return false;
+--- a/drivers/gpu/drm/bridge/panel.c
++++ b/drivers/gpu/drm/bridge/panel.c
+@@ -479,6 +479,20 @@
+ }
+ EXPORT_SYMBOL(drm_panel_bridge_connector);
+ 
++/**
++ * drm_panel_bridge_get_panel - return the panel of a panel bridge
++ * @bridge: a bridge
++ *
++ * Return: the panel, or NULL when @bridge is not a panel bridge.
++ */
++struct drm_panel *drm_panel_bridge_get_panel(struct drm_bridge *bridge)
++{
++	if (!drm_bridge_is_panel(bridge))
++		return NULL;
++	return drm_bridge_to_panel_bridge(bridge)->panel;
++}
++EXPORT_SYMBOL(drm_panel_bridge_get_panel);
++
+ #ifdef CONFIG_OF
+ /**
+  * devm_drm_of_get_bridge - Return next bridge in the chain

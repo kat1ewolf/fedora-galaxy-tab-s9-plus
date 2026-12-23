@@ -1,0 +1,127 @@
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -208,6 +208,9 @@
+ struct dpu_crtc_state {
+ 	struct drm_crtc_state base;
+ 
++	/* tell the panel the mode (seamless refresh change or a mode-set) */
++	bool panel_switch_mode;
++
+ 	bool bw_control;
+ 	bool bw_split_vote;
+ 	struct drm_rect lm_bounds[CRTC_DUAL_MIXERS];
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -17,7 +17,9 @@
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_flip_work.h>
+ #include <drm/drm_framebuffer.h>
++#include <drm/drm_bridge.h>
+ #include <drm/drm_mode.h>
++#include <drm/drm_panel.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_rect.h>
+ #include <drm/drm_vblank.h>
+@@ -967,6 +969,20 @@
+ 		return;
+ 	}
+ 
++	if (cstate->panel_switch_mode) {
++		struct drm_panel *panel = dpu_crtc_panel(crtc->state);
++		int ret;
++
++		cstate->panel_switch_mode = false;
++		/* vblank timestamps follow the new refresh */
++		drm_calc_timestamping_constants(crtc, &crtc->state->adjusted_mode);
++		ret = drm_panel_switch_mode(panel, &crtc->state->adjusted_mode);
++		if (ret)
++			DPU_ERROR("crtc%d: panel did not switch to %d Hz: %d\n",
++				  crtc->base.id,
++				  drm_mode_vrefresh(&crtc->state->adjusted_mode), ret);
++	}
++
+ 	WARN_ON(dpu_crtc->event);
+ 	spin_lock_irqsave(&dev->event_lock, flags);
+ 	dpu_crtc->event = crtc->state->event;
+@@ -1169,6 +1185,7 @@
+ 
+ 	/* duplicate base helper */
+ 	__drm_atomic_helper_crtc_duplicate_state(crtc, &cstate->base);
++	cstate->panel_switch_mode = false;
+ 
+ 	return &cstate->base;
+ }
+@@ -1564,6 +1581,64 @@
+ 	return 0;
+ }
+ 
++/*
++ * Refresh changes without a mode-set: a panel that changes its own refresh
++ * (drm_panel_funcs.switch_mode) between modes that differ only in vertical
++ * blanking needs no new DSI clock, and the tear check (vsync counter from
++ * vtotal x refresh) stays the same.  A full mode-set blanks the panel for a
++ * frame or two.  Off by default, under test.
++ */
++static bool seamless_refresh;
++module_param(seamless_refresh, bool, 0644);
++MODULE_PARM_DESC(seamless_refresh,
++		 "Change the refresh rate without a mode-set where the panel can (default: off, under test)");
++
++static struct drm_panel *dpu_crtc_panel(const struct drm_crtc_state *crtc_state)
++{
++	struct drm_encoder *enc;
++
++	drm_for_each_encoder_mask(enc, crtc_state->crtc->dev, crtc_state->encoder_mask) {
++		struct drm_bridge *bridge = drm_bridge_chain_get_last_bridge(enc);
++		struct drm_panel *panel = NULL;
++
++		if (bridge) {
++			panel = drm_panel_bridge_get_panel(bridge);
++			drm_bridge_put(bridge);
++		}
++		if (panel)
++			return panel;
++	}
++	return NULL;
++}
++
++static void dpu_crtc_check_seamless(struct drm_crtc *crtc,
++				    struct drm_atomic_commit *state,
++				    struct drm_crtc_state *crtc_state)
++{
++	struct drm_crtc_state *old = drm_atomic_get_old_crtc_state(state, crtc);
++	struct drm_panel *panel;
++
++	if (!READ_ONCE(seamless_refresh) || !crtc_state->enable)
++		return;
++	panel = dpu_crtc_panel(crtc_state);
++	if (!panel)
++		return;
++	if (drm_atomic_crtc_needs_modeset(crtc_state) && old->active &&
++	    crtc_state->active && !crtc_state->active_changed &&
++	    !crtc_state->connectors_changed &&
++	    old->encoder_mask == crtc_state->encoder_mask &&
++	    drm_panel_can_switch_mode(panel, &old->mode, &crtc_state->mode)) {
++		DRM_DEBUG_ATOMIC("crtc%d: %d -> %d Hz without a mode-set\n",
++				 crtc->base.id, drm_mode_vrefresh(&old->mode),
++				 drm_mode_vrefresh(&crtc_state->mode));
++		crtc_state->mode_changed = false;
++		to_dpu_crtc_state(crtc_state)->panel_switch_mode = true;
++	} else if (drm_atomic_crtc_needs_modeset(crtc_state) && crtc_state->active) {
++		/* a full mode-set: the panel still needs the mode's refresh */
++		to_dpu_crtc_state(crtc_state)->panel_switch_mode = true;
++	}
++}
++
+ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
+ 		struct drm_atomic_commit *state)
+ {
+@@ -1579,6 +1654,8 @@
+ 
+ 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
+ 
++	dpu_crtc_check_seamless(crtc, state, crtc_state);
++
+ 	/* don't reallocate resources if only ACTIVE has beeen changed */
+ 	if (crtc_state->mode_changed || crtc_state->connectors_changed) {
+ 		rc = dpu_crtc_assign_resources(crtc, crtc_state);

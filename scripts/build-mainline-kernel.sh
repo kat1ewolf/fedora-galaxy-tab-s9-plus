@@ -249,6 +249,14 @@ apply_unless 'drv_sleep_possible' \
 # between frames (msm.dpu_idle_release, off by default).
 apply_unless 'dpu_idle_release' \
 	drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c msm-dpu-idle-release.patch
+# Refresh rate without a mode-set: panels that change their own refresh
+# (drm_panel_funcs.switch_mode, ana38407's VRR PHS modes); msm skips the
+# mode-set between modes that differ only in vertical blanking
+# (msm.seamless_refresh, off by default).
+apply_unless 'switch_mode' \
+	include/drm/drm_panel.h drm-panel-switch-mode.patch
+apply_unless 'seamless_refresh' \
+	drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c msm-dpu-seamless-refresh.patch
 apply_unless 'IRQCHIP_SKIP_SET_WAKE' \
 	drivers/irqchip/irq-gic-its-msi-parent.c irqchip-its-msi-wake.patch
 apply_unless 'drv_in_suspend' \

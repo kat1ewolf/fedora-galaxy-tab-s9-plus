@@ -78,6 +78,8 @@ struct ana38407_desc {
 	bool tsp_sync_b9_0e;
 	/* DA/DB/DC as the bootloader reads them (cmdline lcd_id). */
 	u8 expected_id[3];
+	/* modes[0] also at the panel's lower refresh rates (ana38407_refresh) */
+	bool phs_rates;
 };
 
 struct ana38407 {
@@ -656,6 +658,11 @@ static const struct drm_display_mode amsa46as02_modes[] = {
  * front porch -> sync start, pulse width -> sync end, back porch -> total,
  * as for the AMSA46AS02 above.  wqxga120hs, wqxga60hs, wqxga30hs.
  */
+/*
+ * One timing; the lower rates are the panel's own ("PHS", see
+ * ana38407_refresh), offered as the same mode with a longer vertical front
+ * porch (ana38407_get_modes) so that DRM can switch without a mode-set.
+ */
 static const struct drm_display_mode amsa24vu05_modes[] = {
 	{	/* 120 Hz */
 		.clock = (2800 + 64 + 64 + 48) * (1752 + 48 + 64 + 48) * 120 / 1000,
@@ -663,20 +670,6 @@ static const struct drm_display_mode amsa24vu05_modes[] = {
 		.htotal = 2800 + 64 + 64 + 48,
 		.vdisplay = 1752, .vsync_start = 1752 + 48, .vsync_end = 1752 + 48 + 64,
 		.vtotal = 1752 + 48 + 64 + 48,
-	},
-	{	/* 60 Hz */
-		.clock = (2800 + 256 + 256 + 148) * (1752 + 255 + 256 + 129) * 60 / 1000,
-		.hdisplay = 2800, .hsync_start = 2800 + 256, .hsync_end = 2800 + 256 + 256,
-		.htotal = 2800 + 256 + 256 + 148,
-		.vdisplay = 1752, .vsync_start = 1752 + 255, .vsync_end = 1752 + 255 + 256,
-		.vtotal = 1752 + 255 + 256 + 129,
-	},
-	{	/* 30 Hz */
-		.clock = (2800 + 512 + 428 + 256) * (1752 + 512 + 512 + 512) * 30 / 1000,
-		.hdisplay = 2800, .hsync_start = 2800 + 512, .hsync_end = 2800 + 512 + 428,
-		.htotal = 2800 + 512 + 428 + 256,
-		.vdisplay = 1752, .vsync_start = 1752 + 512, .vsync_end = 1752 + 512 + 512,
-		.vtotal = 1752 + 512 + 512 + 512,
 	},
 };
 
@@ -705,6 +698,7 @@ static const struct ana38407_desc amsa24vu05_desc = {
 	.slice_width = 1400,
 	.slice_height = 73,
 	.tsp_sync_b9_0e = false,
+	.phs_rates = true,
 	/*
 	 * Revision E on the owner's X810 (XBL: lcd_id 0x800005).  The panel
 	 * data's "REVISION DtoZ" branches are the ones this driver sends.
@@ -733,13 +727,53 @@ static int ana38407_get_modes(struct drm_panel *panel,
 		count++;
 	}
 
+	/* 60/30/24/10 Hz: vtotal x 2/4/5/12, the extra lines in the front porch */
+	for (i = 1; desc->phs_rates && i < ARRAY_SIZE(ana38407_refresh); i++) {
+		const struct drm_display_mode *base = &desc->modes[0];
+		unsigned int n = 120 / ana38407_refresh[i].hz;
+		u16 extra = base->vtotal * (n - 1);
+
+		mode = drm_mode_duplicate(connector->dev, base);
+		if (!mode)
+			continue;
+		mode->vsync_start += extra;
+		mode->vsync_end += extra;
+		mode->vtotal += extra;
+		mode->type = DRM_MODE_TYPE_DRIVER;
+		mode->width_mm = desc->width_mm;
+		mode->height_mm = desc->height_mm;
+		drm_mode_set_name(mode);
+		drm_mode_probed_add(connector, mode);
+		count++;
+	}
+
 	connector->display_info.width_mm = desc->width_mm;
 	connector->display_info.height_mm = desc->height_mm;
 
 	return count;
 }
 
+/* drm_panel_funcs.switch_mode: one of the phs_rates modes, no mode-set */
+static int ana38407_switch_mode(struct drm_panel *panel,
+				const struct drm_display_mode *mode)
+{
+	struct ana38407 *ctx = to_ana38407(panel);
+	unsigned int hz = drm_mode_vrefresh(mode);
+	int ret = 0;
+
+	if (!ctx->desc->phs_rates || ana38407_refresh_skip(hz) < 0)
+		return 0;
+	mutex_lock(&ctx->lock);
+	if (ctx->refresh != hz && ctx->prepared && ctx->enabled)
+		ret = ana38407_write_refresh_locked(ctx, hz);
+	if (!ret)
+		ctx->refresh = hz;	/* also applied when the panel is enabled */
+	mutex_unlock(&ctx->lock);
+	return ret;
+}
+
 static const struct drm_panel_funcs ana38407_panel_funcs = {
+	.switch_mode = ana38407_switch_mode,
 	.prepare = ana38407_prepare,
 	.enable = ana38407_enable,
 	.disable = ana38407_disable,
