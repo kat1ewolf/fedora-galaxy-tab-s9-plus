@@ -144,6 +144,16 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(self.run_recovery(fake))
         self.assertEqual(fake.restarts, [0, 16, 46])
 
+    def test_card_discovered_late_is_not_rebuilt(self):
+        class Late(Fake):
+            def state(self):
+                if self.clock.now < 12:
+                    return ([], [])
+                return super().state()
+        fake = Late(Clock())
+        self.assertTrue(self.run_recovery(fake))
+        self.assertEqual(fake.restarts, [])
+
     def test_late_user_bus_does_not_burst_restarts(self):
         fake = Fake(Clock(), available_at=90, ready_at=500)
         self.assertFalse(self.run_recovery(fake))

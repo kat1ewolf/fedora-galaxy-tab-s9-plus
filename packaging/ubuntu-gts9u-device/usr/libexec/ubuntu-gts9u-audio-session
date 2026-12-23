@@ -98,6 +98,7 @@ def recover(session, *, clock=time.monotonic, sleep=time.sleep, duration=120):
     retries = 0
     next_restart = start
     no_output_since = None
+    missing_since = None
     portal_checked = False
     while clock() - start < duration:
         try:
@@ -118,7 +119,14 @@ def recover(session, *, clock=time.monotonic, sleep=time.sleep, duration=120):
                 print("ubuntu-gts9u: HiFi card and output ready", flush=True)
                 return True
             card = next((c for c in cards if c.get("name") == CARD), None)
-            if card and "HiFi" in card.get("profiles", {}) and card.get("active_profile") == "off":
+            if card is None:
+                # WirePlumber may still be discovering the card at login.
+                missing_since = missing_since if missing_since is not None else clock()
+            else:
+                missing_since = None
+            if card is None and clock() - missing_since < OUTPUT_GRACE:
+                pass
+            elif card and "HiFi" in card.get("profiles", {}) and card.get("active_profile") == "off":
                 session.select_hifi()
                 no_output_since = None
             elif card and "HiFi" in card.get("profiles", {}) and no_output_since is None:
@@ -132,7 +140,10 @@ def recover(session, *, clock=time.monotonic, sleep=time.sleep, duration=120):
                 retries += 1
                 if retries < len(RETRY_DELAYS):
                     next_restart = clock() + RETRY_DELAYS[retries]
-                print(f"ubuntu-gts9u: rebuilding incomplete audio session ({retries}/3)", flush=True)
+                why = ("card missing" if card is None else
+                       "no HiFi profile" if "HiFi" not in card.get("profiles", {}) else
+                       "no output")
+                print(f"ubuntu-gts9u: rebuilding incomplete audio session ({retries}/3, {why})", flush=True)
                 session.restart()
         except (subprocess.SubprocessError, OSError, ValueError, KeyError):
             # PipeWire/user bus/card may still be starting. Never treat a failed
