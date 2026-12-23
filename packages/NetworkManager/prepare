@@ -6,5 +6,5 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:?OUTDIR}
 cp "$repo"/packaging/NetworkManager/* "$out/"
 # Under qemu, LTO (meson b_lto: -flto=auto, ~80 lto1 processes) exhausted a
-# 16 GB build host and its links took hours; build with four jobs, no LTO.
-printf '%s\n' '_smp_build_ncpus 4' '_without_lto --without-lto' > "$out/defines"
+# 16 GB build host and its links took hours; build with eight jobs, no LTO.
+printf '%s\n' '_smp_build_ncpus 8' '_without_lto --without-lto' > "$out/defines"
