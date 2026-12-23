@@ -3874,3 +3874,10 @@ Later the same day (909, switches on by hand; `claude-drv-arm` and
 - `ubuntu-gts9u-panel-coldboot-recover` fails intermittently (its boot-time
   suspend cycle is refused with EBUSY, Wi-Fi detached), also on boots before
   this work: not investigated.
+- NetworkManager 2:1.58.1-4.gts9p1 installed (built without LTO under
+  qemu; its tests: 83 pass, 3 fail as in any rootless container:
+  platform-general, netns, shared-general). Magic-packet wake from a DRV
+  sleep: no deauthentication, the connection stays, DHCP renewed with the
+  same address 25 ms after the wake. Mode turned off again afterwards and
+  the test tools removed from the tablet (the claude-sleep-log hook stays
+  for the battery comparison).
