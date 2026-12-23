@@ -521,8 +521,7 @@ Tested 2026-12-22 (kernel 919): wakes from CXSD by magic packet, after
 turning it off and on, after an ADSP restart, and with the Wi-Fi radio off.
 With our NetworkManager the connection survives the wake (DHCP renewed in
 25 ms, same address). Battery cost: not measured yet (the gauge has no
-charge counter; needs an
-overnight comparison).
+charge counter; needs an overnight comparison).
 
 ## Missing / to do
 
