@@ -191,7 +191,45 @@
  	void (*cleanup_wb_job)(struct dpu_encoder_phys *phys_enc,
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
-@@ -710,6 +710,21 @@
+@@ -214,6 +214,19 @@
+ 	return -ETIMEDOUT;
+ }
+ 
++/*
++ * A frame waits for the panel's TE before it is sent: at a low refresh rate
++ * (10 Hz: up to 100 ms) longer than KICKOFF_TIMEOUT_MS, which then failed the
++ * kickoff and stalled the display.  Two frames and a margin, 84 ms at least.
++ */
++static u32 dpu_encoder_phys_cmd_kickoff_timeout(struct dpu_encoder_phys *phys_enc)
++{
++	int hz = drm_mode_vrefresh(&phys_enc->cached_mode);
++	u32 frames = hz > 0 ? 2 * DIV_ROUND_UP(1000, hz) + 20 : 0;
++
++	return max_t(u32, KICKOFF_TIMEOUT_MS, frames);
++}
++
+ static int _dpu_encoder_phys_cmd_wait_for_idle(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -224,7 +237,7 @@
+ 
+ 	wait_info.wq = &phys_enc->pending_kickoff_wq;
+ 	wait_info.atomic_cnt = &phys_enc->pending_kickoff_cnt;
+-	wait_info.timeout_ms = KICKOFF_TIMEOUT_MS;
++	wait_info.timeout_ms = dpu_encoder_phys_cmd_kickoff_timeout(phys_enc);
+ 
+ 	ret = dpu_encoder_helper_wait_for_irq(phys_enc,
+ 			phys_enc->irq[INTR_IDX_PINGPONG],
+@@ -650,7 +663,7 @@
+ 
+ 	wait_info.wq = &phys_enc->pending_kickoff_wq;
+ 	wait_info.atomic_cnt = &phys_enc->pending_ctlstart_cnt;
+-	wait_info.timeout_ms = KICKOFF_TIMEOUT_MS;
++	wait_info.timeout_ms = dpu_encoder_phys_cmd_kickoff_timeout(phys_enc);
+ 
+ 	ret = dpu_encoder_helper_wait_for_irq(phys_enc,
+ 			phys_enc->irq[INTR_IDX_CTL_START],
+@@ -710,6 +723,21 @@
  	dpu_encoder_helper_trigger_start(phys_enc);
  }
  
@@ -213,7 +251,7 @@
  static void dpu_encoder_phys_cmd_init_ops(
  		struct dpu_encoder_phys_ops *ops)
  {
-@@ -729,6 +744,7 @@
+@@ -729,6 +757,7 @@
  	ops->prepare_idle_pc = dpu_encoder_phys_cmd_prepare_idle_pc;
  	ops->handle_post_kickoff = dpu_encoder_phys_cmd_handle_post_kickoff;
  	ops->get_line_count = dpu_encoder_phys_cmd_get_line_count;
