@@ -1,0 +1,54 @@
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -249,6 +249,35 @@
+ 	return ret;
+ }
+ 
++/*
++ * Command-mode panels keep the last frame themselves: between commits the
++ * DPU fetches nothing.  With dpu_idle_release, once the last pending frame
++ * is done drop the CRTC's bandwidth vote and the core clock to its lowest
++ * OPP (and with it the MMCX corner); the next commit's
++ * dpu_core_perf_crtc_update() raises both again before the kickoff.  Video
++ * mode is untouched (frame done never leaves it idle).
++ */
++static bool dpu_idle_release;
++module_param(dpu_idle_release, bool, 0644);
++MODULE_PARM_DESC(dpu_idle_release,
++		 "Drop DPU bandwidth and core clock while a command-mode display is idle (default: off, under test)");
++
++static void dpu_core_perf_idle_clk(struct dpu_kms *kms, struct dpu_crtc *dpu_crtc)
++{
++	unsigned long rate = 0;
++	struct dev_pm_opp *opp;
++
++	opp = dev_pm_opp_find_freq_ceil(&kms->pdev->dev, &rate);
++	if (IS_ERR(opp))
++		return;
++	dev_pm_opp_put(opp);
++	if (dev_pm_opp_set_rate(&kms->pdev->dev, rate))
++		return;
++	kms->perf.core_clk_rate = rate;
++	/* The next commit compares against this: raise again then. */
++	dpu_crtc->cur_perf.core_clk_rate = 0;
++}
++
+ /**
+  * dpu_core_perf_crtc_release_bw() - request zero bandwidth
+  * @crtc: pointer to a crtc
+@@ -274,11 +303,14 @@
+ 		return;
+ 
+ 	/* Release the bandwidth */
+-	if (kms->perf.enable_bw_release) {
++	if (kms->perf.enable_bw_release || READ_ONCE(dpu_idle_release)) {
+ 		trace_dpu_cmd_release_bw(crtc->base.id);
+ 		DRM_DEBUG_ATOMIC("Release BW crtc=%d\n", crtc->base.id);
+ 		dpu_crtc->cur_perf.bw_ctl = 0;
+ 		_dpu_core_perf_crtc_update_bus(kms, crtc);
++		if (READ_ONCE(dpu_idle_release) &&
++		    kms->perf.perf_tune.mode == DPU_PERF_MODE_NORMAL)
++			dpu_core_perf_idle_clk(kms, dpu_crtc);
+ 	}
+ }
+ 

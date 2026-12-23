@@ -245,6 +245,10 @@ apply_unless 'mhi_pm_fast_suspend' \
 	include/linux/mhi.h mhi-fast-suspend.patch
 apply_unless 'drv_sleep_possible' \
 	drivers/net/wireless/ath/ath11k/core.c ath11k-drv-sleep.patch
+# Command-mode display idle: drop the DPU's bandwidth vote and core clock
+# between frames (msm.dpu_idle_release, off by default).
+apply_unless 'dpu_idle_release' \
+	drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c msm-dpu-idle-release.patch
 apply_unless 'IRQCHIP_SKIP_SET_WAKE' \
 	drivers/irqchip/irq-gic-its-msi-parent.c irqchip-its-msi-wake.patch
 apply_unless 'drv_in_suspend' \
