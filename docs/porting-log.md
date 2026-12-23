@@ -3924,8 +3924,12 @@ Two earlier 12 s captures showed no turn: the capture started a few seconds
 after the owner's "go", after the turn. ssccli flushes after every line, so
 output buffering was not the cause.
 
-`packaging/sensors/fix-gyroscope-units.patch` prints `rad/s`, corrects the
-proto comment and adds `'gyroscope'` to `--sensor`'s help, which already
-accepted it. libssc release 2.gts9p. Checked: the three patches apply in
-order to the pinned v0.4.4 tarball. Not compiled or installed. Galaxy
+Upstream had fixed the label on 2026-11-30 (Codeberg issue #137, PR #138,
+commit `3e1c797`), after v0.4.4. The package carries that commit as
+`libssc-cli-correct-gyroscope-unit.patch`, and
+`libssc-list-gyroscope-document-rad-s.patch` corrects the proto comment and
+adds `'gyroscope'` to `--sensor`'s help (which already accepted it); the
+owner sends that one upstream. Both drop out at the next libssc release.
+libssc release 2.gts9p. Checked: the four patches apply in order to the
+pinned v0.4.4 tarball. Not compiled or installed. Galaxy
 Companion's parser ignores the unit and is unaffected.
