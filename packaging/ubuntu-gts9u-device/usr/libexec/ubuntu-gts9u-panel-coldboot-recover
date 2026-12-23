@@ -92,9 +92,11 @@ rebind_ath11k() {
 }
 trap 'rebind_ath11k; restore_pm_test' EXIT INT TERM
 
+STATS=/sys/power/suspend_stats
 attempt=1
 while :; do
-	freeze_before=$(cat /sys/power/suspend_stats/failed_freeze 2>/dev/null || echo 0)
+	freeze_before=$(cat "$STATS/failed_freeze" 2>/dev/null || echo 0)
+	suspend_before=$(cat "$STATS/failed_suspend" 2>/dev/null || echo 0)
 	log "running the automatic platform suspend/resume cycle (attempt $attempt)"
 	echo platform > "$PM_TEST"
 	if echo mem > "$PM_STATE"; then
@@ -115,15 +117,25 @@ while :; do
 		break
 	fi
 	restore_pm_test
-	freeze_after=$(cat /sys/power/suspend_stats/failed_freeze 2>/dev/null || echo 0)
-	# A wake event during early boot can abort the userspace freezer before
-	# any device suspend callback runs, leaving the panel untouched. Retry
-	# only that case; a device or UFS resume failure must remain an error.
-	if [ "$freeze_after" -le "$freeze_before" ] || [ "$attempt" -ge 3 ]; then
+	freeze_after=$(cat "$STATS/failed_freeze" 2>/dev/null || echo 0)
+	suspend_after=$(cat "$STATS/failed_suspend" 2>/dev/null || echo 0)
+	errno=$(head -n1 "$STATS/last_failed_errno" 2>/dev/null || echo 0)
+	# A wake event during early boot (Bluetooth firmware loading, input,
+	# udev) aborts the cycle before the panel is touched: either the
+	# userspace freezer, or the device suspend step with -EBUSY ("Some
+	# devices failed to suspend, or early wake event detected").  Retry
+	# those; a device or UFS failure (another errno) must remain an error.
+	reason=
+	if [ "$freeze_after" -gt "$freeze_before" ]; then
+		reason='userspace freeze was aborted'
+	elif [ "$suspend_after" -gt "$suspend_before" ] && [ "$errno" = -16 ]; then
+		reason="a wake event aborted it (wake IRQ $(cat /sys/power/pm_wakeup_irq 2>/dev/null || echo unknown))"
+	fi
+	if [ -z "$reason" ] || [ "$attempt" -ge 5 ]; then
 		log 'platform cycle failed; no further automatic retry'
 		exit 1
 	fi
-	log 'userspace freeze was aborted; retrying in two seconds'
+	log "$reason; retrying in two seconds"
 	attempt=$((attempt + 1))
 	sleep 2
 done
