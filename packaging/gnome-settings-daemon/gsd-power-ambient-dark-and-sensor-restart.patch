@@ -1,0 +1,124 @@
+Subject: power: automatic brightness in the dark and after a sensor restart
+
+Three faults in gsd-power's ambient-light handling, seen on the Galaxy Tab
+S9+ (Capella VEML3328 through iio-sensor-proxy's SSC driver):
+
+- A reading of 0 was discarded (`<= 0`). The VEML3328 reports exactly 0 lux
+  in a dark room, so the last lit target was kept and the screen never
+  dimmed. 0 is now a reading; only the baseline (normalisation) still waits
+  for a lit one, since it divides by it.
+- iio-sensor-proxy reports LightLevel only when it changes, so a steady
+  reading (that constant 0) arrives once and the moving average stopped
+  partway to it (about 17 % of the way at 3 Hz). A one-shot 500 ms timer now
+  steps the average again until it is within 0.5 % of the reading.
+- When iio-sensor-proxy left the bus, light_claimed stayed TRUE, so on its
+  return iio_proxy_claim_light() returned early: no ClaimLight and no
+  properties-changed handler on the new proxy. The port restarts the proxy
+  after every resume, so automatic brightness stopped after the first sleep.
+  The claim is now dropped when the service vanishes.
+
+Against gnome-settings-daemon 51.1.
+
+--- a/plugins/power/gsd-power-manager.c
++++ b/plugins/power/gsd-power-manager.c
+@@ -99,6 +99,11 @@
+  * The value has been chosen arbitrarily but seems to work in practice. */
+ #define GSD_AMBIENT_NORMALIZE_CONSTANT (1.5f)
+ 
++/* how often to step the moving average while it converges on a steady
++ * reading, and how close (in percent) counts as converged */
++#define GSD_AMBIENT_SETTLE_INTERVAL_MS 500
++#define GSD_AMBIENT_SETTLE_PERCENT     0.5
++
+ #define GSD_OVERLAPPING_SLEEP_WARNING_SEPARATION 30 /* Seconds */
+ 
+ static const gchar introspection_xml[] =
+@@ -180,6 +185,7 @@
+         gdouble                  ambient_norm_value;
+         gint64                   ambient_update_last_time;
+         gint64                   ambient_set_last_time;
++        guint                    ambient_settle_id;
+ 
+         /* Power Profiles */
+         GDBusProxy              *power_profiles_proxy;
+@@ -1360,6 +1366,8 @@
+ iio_proxy_claim_light (GsdPowerManager *manager,
+                        gboolean         active)
+ {
++        if (!active)
++                g_clear_handle_id (&manager->ambient_settle_id, g_source_remove);
+         if (manager->iio_proxy == NULL)
+                 return;
+         if (manager->light_claimed == !!active)
+@@ -2977,6 +2985,22 @@
+         }
+ }
+ 
++static void iio_proxy_changed (GsdPowerManager *manager);
++
++/* iio-sensor-proxy only reports a light level when it changes, so a steady
++ * reading (a dark room's constant 0 lux) arrives once and the moving average
++ * would stop partway to it. Step it again until it has converged. */
++static gboolean
++ambient_settle_cb (gpointer user_data)
++{
++        GsdPowerManager *manager = user_data;
++
++        manager->ambient_settle_id = 0;
++        if (manager->light_claimed)
++                iio_proxy_changed (manager);
++        return G_SOURCE_REMOVE;
++}
++
+ static void
+ iio_proxy_changed (GsdPowerManager *manager)
+ {
+@@ -3000,13 +3024,20 @@
+         if (val_has == NULL || !g_variant_get_boolean (val_has))
+                 return;
+         val_als = g_dbus_proxy_get_cached_property (manager->iio_proxy, "LightLevel");
+-        if (val_als == NULL || g_variant_get_double (val_als) <= 0.f)
++        /* 0 is a valid reading: some sensors report exactly 0 lux in a dark
++         * room, and dropping it would keep the last lit target forever. */
++        if (val_als == NULL || g_variant_get_double (val_als) < 0.f)
+                 return;
+         ambient_last_absolute = g_variant_get_double (val_als);
+         g_debug ("Read absolute light level: %f", ambient_last_absolute);
+ 
+         /* the user has asked to renormalize */
+         if (manager->ambient_norm_required) {
++                /* 0 lux cannot be the baseline (it would divide by zero):
++                 * wait for the first lit reading. */
++                if (ambient_last_absolute <= 0.f)
++                        return;
++
+                 g_debug ("Normalizing light level");
+ 
+                 manager->ambient_norm_value = ambient_last_absolute * GSD_AMBIENT_NORMALIZE_CONSTANT;
+@@ -3044,6 +3075,15 @@
+                                                   manager->ambient_accumulator / 100.0);
+                 manager->ambient_set_last_time = current_time;
+         }
++
++        if (ABS (manager->ambient_accumulator - brightness) > GSD_AMBIENT_SETTLE_PERCENT) {
++                if (manager->ambient_settle_id == 0)
++                        manager->ambient_settle_id = g_timeout_add (GSD_AMBIENT_SETTLE_INTERVAL_MS,
++                                                                    ambient_settle_cb,
++                                                                    manager);
++        } else {
++                g_clear_handle_id (&manager->ambient_settle_id, g_source_remove);
++        }
+ }
+ 
+ static void
+@@ -3081,6 +3121,10 @@
+ {
+         GsdPowerManager *manager = GSD_POWER_MANAGER (user_data);
+         g_clear_object (&manager->iio_proxy);
++        /* The claim went with the old service: a restarted iio-sensor-proxy
++         * must be claimed again when it appears, not skipped as claimed. */
++        g_clear_handle_id (&manager->ambient_settle_id, g_source_remove);
++        manager->light_claimed = FALSE;
+ }
+ 
+ static void
