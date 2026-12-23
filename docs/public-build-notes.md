@@ -109,6 +109,13 @@ topology under its own name, and the X910's fingerprint TAs and calibration
 provisioner. That provisioner reads the S9+'s own from `apnhlos` and
 `sec_efs`.
 
+The exception, since 2026-12-22: the optical sensor's BDS blob
+`egoptbds.dat`. Some units have none in `sec_efs` (One UI keeps it only in
+encrypted `/data`), and it is model data rather than a calibration (an
+X910's copy works on an X810), so `gts9p-fingerprint` ships an SM-X810's copy
+(`packaging/fingerprint-data/`) at `/usr/lib/firmware/gts9u/fingerprint/`,
+the provisioner's last fallback after EFS and an owner import.
+
 ## Still from Ubuntu
 
 `gts9p-adbd` repackages an adbd built in an Ubuntu chroot

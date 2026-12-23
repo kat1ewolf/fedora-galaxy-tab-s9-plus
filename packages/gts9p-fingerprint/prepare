@@ -12,6 +12,7 @@ cp "$repo"/packaging/fingerprint-shim/*.c "$t/"
 cp "$repo"/packaging/libfprint/el721-secure-owner.c "$repo"/packaging/libfprint/el721-qtee.[ch] \
 	"$repo"/packaging/libfprint/el721-*.h "$t/"
 cp "$repo/kernel/include/uapi/linux/spcom.h" "$t/include/uapi/linux/"
+cp "$repo"/packaging/fingerprint-data/egoptbds.dat "$repo"/packaging/fingerprint-data/SHA256SUMS "$t/"
 tar -C "$t" -cf "$out/gts9p-fingerprint.tar" .
 rm -rf "$t"
 printf 'gts9p_release %s.git%s\n' "$(git -C "$repo" rev-list --count HEAD)" \
