@@ -1,0 +1,90 @@
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.h
+@@ -64,6 +64,7 @@
+ 			      int params_changed);
+ 
+ void dpu_core_perf_crtc_release_bw(struct drm_crtc *crtc);
++bool dpu_core_perf_idle_release(void);
+ 
+ int dpu_core_perf_init(struct dpu_core_perf *perf,
+ 		const struct dpu_perf_cfg *perf_cfg,
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_core_perf.c
+@@ -260,6 +260,11 @@
+  */
+ static bool dpu_idle_release;
+ module_param(dpu_idle_release, bool, 0644);
++
++bool dpu_core_perf_idle_release(void)
++{
++	return READ_ONCE(dpu_idle_release);
++}
+ MODULE_PARM_DESC(dpu_idle_release,
+ 		 "Drop DPU bandwidth and core clock while a command-mode display is idle (default: off, under test)");
+ 
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -172,6 +172,13 @@
+ 	struct list_head ad_active;
+ 
+ 	atomic_t frame_pending;
++	/*
++	 * msm.dpu_idle_release: a commit raised the perf votes in its flush
++	 * and is not yet counted in frame_pending; the previous frame's done
++	 * must not release them under it.  perf_lock orders the two.
++	 */
++	struct mutex perf_lock;
++	bool commit_in_flight;
+ 	struct dpu_crtc_frame_event frame_events[DPU_CRTC_FRAME_EVENT_SIZE];
+ 	struct list_head frame_event_list;
+ 	spinlock_t spin_lock;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -679,7 +679,18 @@
+ 			/* release bandwidth and other resources */
+ 			trace_dpu_crtc_frame_event_done(DRMID(crtc),
+ 							fevent->event);
+-			dpu_core_perf_crtc_release_bw(crtc);
++			mutex_lock(&dpu_crtc->perf_lock);
++			/*
++			 * With dpu_idle_release a commit between its flush and
++			 * its kickoff already raised the votes for its frame:
++			 * releasing them now sent that frame with no bandwidth
++			 * (DSI errors, kickoff timeouts, a dead display).
++			 */
++			if (!(dpu_core_perf_idle_release() &&
++			      READ_ONCE(dpu_crtc->commit_in_flight)) &&
++			    !atomic_read(&dpu_crtc->frame_pending))
++				dpu_core_perf_crtc_release_bw(crtc);
++			mutex_unlock(&dpu_crtc->perf_lock);
+ 		} else {
+ 			trace_dpu_crtc_frame_event_more_pending(DRMID(crtc),
+ 								fevent->event);
+@@ -986,7 +997,10 @@
+ 		return;
+ 
+ 	/* update performance setting before crtc kickoff */
++	mutex_lock(&dpu_crtc->perf_lock);
++	WRITE_ONCE(dpu_crtc->commit_in_flight, true);
+ 	dpu_core_perf_crtc_update(crtc, 1);
++	mutex_unlock(&dpu_crtc->perf_lock);
+ 
+ 	/*
+ 	 * After the perf update: with msm.dpu_idle_release the bandwidth vote
+@@ -1158,6 +1172,8 @@
+ 		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
+ 	} else
+ 		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
++	/* counted in frame_pending now: its frame done may release */
++	WRITE_ONCE(dpu_crtc->commit_in_flight, false);
+ 
+ 	dpu_crtc->play_count++;
+ 
+@@ -2028,6 +2044,7 @@
+ 	crtc->dev = dev;
+ 
+ 	spin_lock_init(&dpu_crtc->spin_lock);
++	mutex_init(&dpu_crtc->perf_lock);
+ 	atomic_set(&dpu_crtc->frame_pending, 0);
+ 
+ 	init_completion(&dpu_crtc->frame_done_comp);

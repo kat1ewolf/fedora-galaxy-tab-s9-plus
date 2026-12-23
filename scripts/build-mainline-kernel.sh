@@ -257,6 +257,9 @@ apply_unless 'switch_mode' \
 	include/drm/drm_panel.h drm-panel-switch-mode.patch
 apply_unless 'seamless_refresh' \
 	drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c msm-dpu-seamless-refresh.patch
+# dpu_idle_release: no release under a commit between flush and kickoff.
+apply_unless 'commit_in_flight' \
+	drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c msm-dpu-idle-release-race.patch
 apply_unless 'IRQCHIP_SKIP_SET_WAKE' \
 	drivers/irqchip/irq-gic-its-msi-parent.c irqchip-its-msi-wake.patch
 apply_unless 'drv_in_suspend' \
