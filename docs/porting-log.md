@@ -4021,3 +4021,66 @@ interrupts, data, CE and MHI, and hands the link over; not used by anything):
     as at boot). Tested with `drv_test_relink`: by hand, then automatic:
     rebinding 5 s after the wake, associated 74 s after it (the unbind waits
     out ~58 s of timeouts on the dead firmware).
+
+## 2026-12-23: Wi-Fi wake on connections; panel refresh rate for real (kernels 948-960)
+
+- Wake on an incoming connection (`gts9p-wifi-sleep`): four WoWLAN patterns
+  from the Ethertype (IPv4/IPv6 TCP SYN, plain and ECN), besides the magic
+  packet. `gts9p-wifi-wake` turns off the display GNOME turns on at the
+  resume, stays awake while a connection to a listening port is open, and
+  sleeps again 30 s after the last one. Tested: ssh to a sleeping tablet
+  connects in ~10 s, sleeps 45 s after the session, and wakes again.
+- DRV sleep on the current setup (S Pen BLE, USB autosuspend): CXSD 120.4 s
+  of a 123 s sleep.
+- Refresh rate. Our driver never sent the panel's VRR commands: every mode
+  ran the DDIC at 120 Hz. From Samsung's panel data
+  (`GTS9P_ANA38407_AMSA24VU05.dat`):
+  - VRR_SETTING: 0x60 picks the drive (0x00 120 Hz, 0x10 60 Hz), DD how
+    often each frame repeats, B9 80 00 00 00 / AA AA AA AA.
+  - Modes: one timing at 120/60/30/24/10 Hz (vtotal x 1/2/4/5/12), so the
+    DSI clock and the tear check's vsync count stay the same.
+  - `drm-panel-switch-mode` + `msm-dpu-seamless-refresh`
+    (`msm.seamless_refresh`): a mode change that differs only in vertical
+    blanking skips the mode-set; the panel is told in the CRTC flush. Found
+    on the way: the tear check must be rewritten (with the 120 Hz window the
+    host wrote while the panel read: flickering patches); the kickoff waits
+    must scale with the frame (84 ms < a 10 Hz frame: kickoff timeout, the
+    display stalled); the panel commands must come after the perf update
+    (with `dpu_idle_release` the bandwidth vote is 0 between frames: DSI
+    errors, a garbled screen).
+  - Tested: no black flash at any switch, 10 Hz visibly choppy, no freeze
+    over 3 minutes at 10 Hz.
+  - Power, static screen: frame repeat (the "PHS" modes) saves nothing
+    (2535-2574 mW at every rate); the real 60 Hz drive does: at brightness
+    442, 2847 → 2262 mW at 60 Hz, 2299 mW at 30 Hz (-20 %); at 20, 2566 →
+    2080/1991 mW.
+  - The 60 Hz drive tints the picture cyan at low brightness (WRDISBV 20 to
+    160). Samsung's GLUT offsets (converted into
+    `/usr/lib/firmware/samsung/ana38407-amsa24vu05-glut60.bin` by
+    `scripts/gts9p/make-panel-glut.py`) change nothing visible: the level's
+    row, none and the full-brightness row looked the same (`ns_glut` test
+    switch); possibly `93 20` ("120 GLUT Set") selects the 120 Hz table.
+    So the 60 Hz drive is used from 320 up, frame repeat below 280; crossing
+    switches the drive without a visible change. 24/10 Hz stay frame repeat.
+- `dpu_idle_release` was broken under touch (a garbled, then black screen):
+  the previous frame's done work released the votes after the next commit's
+  flush had raised them but before its kickoff counted. The tests the night
+  before were static only. `msm-dpu-idle-release-race`: a per-CRTC lock and
+  a commit-in-flight flag. Tested: 4 minutes of scrolling and dragging, then
+  6 minutes together with idle refresh switching: no display errors.
+- Galaxy Companion GNOME page: "Lower the refresh rate when idle"
+  (`galaxy-companion-idle-refresh`): 30 Hz after 5 s without input, back at
+  the first touch; not while idle is inhibited (video); insensitive when the
+  chosen rate is 30 Hz or lower. Tested: 10 switches in 6 minutes, nothing
+  visible to the owner.
+- Bluetooth stayed off for a boot (first time in 30): the address helper's
+  re-initialisation overlapped the Wi-Fi firmware boot on the WCN6855 and
+  the controller stopped answering (`0x1003 tx timeout`). The helper now
+  finds the controller by driver and re-probes it when the address does not
+  take.
+- `va_macro` runtime PM stayed disabled after a sleep (clk_summary EACCES, no
+  VA capture): fixed. q6apm's probe no longer waits 5 s for a state the ADSP
+  never reports: the sound card is up 5.5 s sooner.
+- Wi-Fi after a DRV sleep whose link came back down (1 of 26): pcie-qcom
+  trains it again and `gts9p-wifi-recover` rebinds ath11k (74 s to
+  reconnected). ath11k's crash recovery tried first deadlocked on RTNL.
