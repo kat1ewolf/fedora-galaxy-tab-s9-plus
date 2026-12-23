@@ -3989,3 +3989,35 @@ interrupts, data, CE and MHI, and hands the link over; not used by anything):
   and background traffic sends ~50 frames a minute. Not pursued: at most
   ~30 mW. With the display off for long, sleeping with Wi-Fi kept (DRV,
   CXSD ~100 %) is the deep-idle path.
+
+## 2026-12-23: two fixes, and Wi-Fi after a DRV sleep that loses the link (kernel 947)
+
+- `clk_summary` unreadable (EACCES) after any system sleep: `va_macro`'s
+  system suspend force-suspended it (runtime PM off) but, when the votes had
+  already been dropped by the runtime suspend, its resume returned without
+  `pm_runtime_force_resume()`: runtime PM stayed disabled until reboot (also
+  no VA capture). `lpass-va-macro-sleep-runtime-pm`. Tested: readable after
+  a sleep.
+- `qcom-apm ... CMD timeout for [1001021]` on every boot: the ADSP never
+  answers `APM_CMD_GET_SPF_STATE`, and q6apm's probe waited 5 s for it with
+  the sound card waiting behind. The result was only kept for
+  `q6apm_is_adsp_ready()`, which asks again itself.
+  `q6apm-no-probe-state-query`: first card control 20.6 → 15.0 s after boot.
+- USB autosuspend rule packaged (`80-gts9p-usb-autosuspend.rules`); adb and
+  MTP tested by the owner with it, also a non-PD connection.
+- A DRV sleep (07:40, kernel 945) came back with the link down ("DRV: link
+  back from the ADSP, link DOWN"): the chip stayed in D3cold, mac80211's
+  resume failed and Wi-Fi was dead until reboot (USB failed in the same state
+  too). 1 of 26 DRV sleeps in the journal; the others all came back up.
+  - `pcie-qcom-drv-relink`: a link given back down is trained again as a
+    resume without DRV does (PERST, PHY, link), which restarts the chip;
+    `pcie_qcom.drv_relinks` counts it, `drv_test_relink` (test, off) forces
+    it.
+  - First tried ath11k's crash recovery (reset_work) after the failed WoW
+    resume: the firmware reloaded but it deadlocked on the RTNL lock with
+    mac80211's failed reconfiguration (screen froze; hard restart). Dropped.
+  - `gts9p-wifi-recover` (system-sleep hook): when `drv_relinks` grew in a
+    sleep, a transient unit rebinds ath11k 5 s after the wake (a fresh probe,
+    as at boot). Tested with `drv_test_relink`: by hand, then automatic:
+    rebinding 5 s after the wake, associated 74 s after it (the unbind waits
+    out ~58 s of timeouts on the dead firmware).

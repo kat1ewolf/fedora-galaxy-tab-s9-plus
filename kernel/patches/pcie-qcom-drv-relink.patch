@@ -1,0 +1,47 @@
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2521,6 +2521,35 @@
+ 	return 0;
+ }
+ 
++/*
++ * The ADSP gave the link back down (1 of 26 DRV sleeps on 2026-12-23): the
++ * endpoint was then left in D3cold and Wi-Fi dead until a reboot.  Train it
++ * again the way a resume without DRV does (PERST, PHY, link); the endpoint
++ * restarts and its driver has to be bound again: drv_relinks counts these
++ * for gts9p-wifi-recover.  drv_test_relink forces this path.
++ */
++static unsigned int drv_relinks;
++module_param(drv_relinks, uint, 0444);
++MODULE_PARM_DESC(drv_relinks, "DRV sleeps whose link had to be trained again");
++
++static bool drv_test_relink;
++module_param(drv_test_relink, bool, 0644);
++MODULE_PARM_DESC(drv_test_relink,
++		 "Test: retrain the link after every DRV sleep, as if it came back down (default: off)");
++
++static void qcom_pcie_drv_relink(struct qcom_pcie *pcie)
++{
++	struct dw_pcie *pci = pcie->pci;
++	int ret;
++
++	qcom_pcie_host_deinit(&pci->pp);
++	pci->suspended = true;
++	ret = dw_pcie_resume_noirq(pci);
++	drv_relinks++;
++	dev_warn(pci->dev, "DRV: link trained again: %d, link %s\n", ret,
++		 dw_pcie_link_up(pci) ? "up" : "DOWN");
++}
++
+ static void qcom_pcie_drv_resume(struct qcom_pcie *pcie)
+ {
+ 	struct qcom_pcie_resources_2_7_0 *res = &pcie->res.v2_7_0;
+@@ -2547,6 +2576,8 @@
+ 	dev_info(dev, "DRV: link back from the ADSP%s, link %s\n",
+ 		 ret ? " (no answer)" : "",
+ 		 dw_pcie_link_up(pcie->pci) ? "up" : "DOWN");
++	if (!dw_pcie_link_up(pcie->pci) || READ_ONCE(drv_test_relink))
++		qcom_pcie_drv_relink(pcie);
+ }
+ 
+ /*

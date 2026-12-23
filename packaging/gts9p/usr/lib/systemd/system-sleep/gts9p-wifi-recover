@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Wi-Fi back after a DRV sleep whose PCIe link came back down (1 of 26
+# sleeps on 2026-12-23).  pcie-qcom trains the link again, which restarts the
+# Wi-Fi chip, and counts it (pcie_qcom.drv_relinks); mac80211's resume then
+# fails and leaves the hardware dead.  Rebinding ath11k is a fresh probe, as
+# at boot.
+COUNT=/sys/module/pcie_qcom/parameters/drv_relinks
+STATE=/run/gts9p-wifi/relinks
+DRV=/sys/bus/pci/drivers/ath11k_pci
+
+[ -r "$COUNT" ] || exit 0
+case "$1" in
+pre)
+	mkdir -p "${STATE%/*}" && cat "$COUNT" > "$STATE"
+	;;
+post)
+	before=$(cat "$STATE" 2>/dev/null || echo 0)
+	[ "$(cat "$COUNT")" -gt "$before" ] || exit 0
+	# Its own unit: this hook's processes end with systemd-suspend.service.
+	systemd-run --no-block --collect --unit=gts9p-wifi-recover "$0" rebind
+	;;
+rebind)
+	# after the resume (mac80211's failed reconfiguration) is over
+	sleep 5
+	for dev in "$DRV"/0000:*; do
+		[ -e "$dev" ] || continue
+		dev=${dev##*/}
+		logger -t gts9p-wifi-recover "link was trained again in sleep: rebinding $dev"
+		echo "$dev" > "$DRV/unbind" && sleep 1 && echo "$dev" > "$DRV/bind" ||
+			logger -t gts9p-wifi-recover "could not rebind $dev"
+	done
+	;;
+esac
+exit 0

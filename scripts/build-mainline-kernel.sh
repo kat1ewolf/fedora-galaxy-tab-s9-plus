@@ -259,6 +259,10 @@ apply_unless 'qcom_pcie_drv_idle' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv-idle.patch
 apply_unless 'drv_idle_test' \
 	drivers/net/wireless/ath/ath11k/pci.c ath11k-drv-idle-test.patch
+# A DRV sleep whose link comes back down: train it again (the chip restarts;
+# gts9p-wifi-recover then rebinds ath11k), instead of Wi-Fi dead until reboot.
+apply_unless 'drv_test_relink' \
+	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv-relink.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \
