@@ -74,6 +74,23 @@ def computer_attached():
 
 _last_bind_error = None
 _unready_since = {}
+ADBD_CGROUP = "/sys/fs/cgroup/system.slice/system-gts9u\\x2dadbd.slice/gts9u-adbd@{}.service/cgroup.freeze"
+
+
+def freeze_adbd(frozen):
+    """Android's adbd expects a gadget that is always bound: unbound it gives
+    up waiting for FUNCTIONFS_BIND every second and starts over, logging and
+    rewriting its descriptors each time (~7 journal lines a second, which kept
+    the storage and the CPUs awake with nothing attached).  Keep it frozen
+    (the unit's cgroup freezer) while no computer is attached; it is thawed
+    before the gadget is bound.  systemd thaws a unit it stops."""
+    user = read(ADB_USER)
+    state = read(ADBD_CGROUP.format(user)) if user else ""
+    if state not in ("0", "1") or (state == "1") == frozen:
+        return                      # not running, or already as wanted
+    subprocess.run(["systemctl", "freeze" if frozen else "thaw",
+                    f"gts9u-adbd@{user}.service"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 # A function's FunctionFS stays unusable after its daemon died with it set up
 # (the next daemon's descriptor write fails): recreate one that has had no
 # endpoints for this long.
@@ -307,7 +324,14 @@ def apply():
                 pass
         ready = all((FFS / name / "ep1").exists() for name in functions)
         udc = udc_name()
-        if ready and udc and not read(GADGET / "UDC") and computer_attached():
+        attached = computer_attached()
+        if "adb" in functions and not read(GADGET / "UDC"):
+            # frozen only once its descriptors are written (it waits for the bind)
+            if not attached and (FFS / "adb" / "ep1").exists():
+                freeze_adbd(True)
+            elif attached:
+                freeze_adbd(False)
+        if ready and udc and not read(GADGET / "UDC") and attached:
             try:
                 write(GADGET / "UDC", udc)
                 log(f"bound ({', '.join(sorted(functions))})")
