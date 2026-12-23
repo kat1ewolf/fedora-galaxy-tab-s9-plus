@@ -1,0 +1,66 @@
+--- a/features/screenRotateUtils/floatingScreenRotateButtonFeature.js
++++ b/features/screenRotateUtils/floatingScreenRotateButtonFeature.js
+@@ -1,4 +1,5 @@
+ import Gio from 'gi://Gio';
++import GLib from 'gi://GLib';
+ import ExtensionFeature from '../../core/extensionFeature.js';
+ import { DisplayConfigState, setMonitorTransform } from '../../utils/monitorDBusUtils.js';
+ import { Button } from '../../utils/ui/widgets.js';
+@@ -18,6 +19,7 @@
+     });
+     floatingButton = null;
+     sensorProxy = null;
++    displayOn = true;
+     constructor(pm) {
+         super(pm);
+         void this.initSensorProxy();
+@@ -27,6 +29,40 @@
+         this.pm.connectTo(this.touchscreenSettings, "changed::orientation-lock", () => this.maybeClaimAccelerometer());
+         // Destroy the current floating button when monitor configuration is modified:
+         this.pm.connectTo(global.backend.get_monitor_manager(), 'monitors-changed', (manager) => this.floatingButton?.destroy({ animate: false }));
++        // gts9p: no accelerometer stream while the display is off (see syncDisplayPower):
++        this.pm.connectTo(global.backend.get_monitor_manager(), 'power-save-mode-changed', () => this.syncDisplayPower());
++    }
++    /*
++     * gts9p: the claim kept the accelerometer streaming behind a dark display,
++     * waking the ADSP and the CPUs ~30 times a second.  Release it while the
++     * display is off and claim it again once it is on.  The claim is per D-Bus
++     * connection and the Shell's is ours too, so this also covers the Shell's
++     * own auto-rotate claim; the claim on wake restores it.
++     */
++    syncDisplayPower() {
++        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
++            'org.freedesktop.DBus.Properties', 'Get',
++            new GLib.Variant('(ss)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode']),
++            new GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, -1, null, (conn, res) => {
++                let on;
++                try {
++                    on = conn.call_finish(res).recursiveUnpack()[0] === 0;
++                } catch (e) {
++                    logger.info("[SensorProxy] Cannot read the display power state: " + e);
++                    return;
++                }
++                if (on === this.displayOn)
++                    return;
++                this.displayOn = on;
++                if (!on) {
++                    this.floatingButton?.destroy({ animate: false });
++                    if (this.sensorProxy?.HasAccelerometer)
++                        this.sensorProxy.ReleaseAccelerometerAsync().catch(() => {});
++                } else if (this.sensorProxy?.HasAccelerometer) {
++                    // For the floating button, or for the Shell's auto-rotate:
++                    this.sensorProxy.ClaimAccelerometerAsync().catch(() => {});
++                }
++            });
+     }
+     async initSensorProxy() {
+         this.sensorProxy = await new Promise((resolve, reject) => {
+@@ -57,7 +93,7 @@
+         }
+     }
+     async maybeClaimAccelerometer() {
+-        if (!this.sensorProxy)
++        if (!this.sensorProxy || !this.displayOn)
+             return;
+         if (!this.sensorProxy.HasAccelerometer) {
+             logger.info("[SensorProxy] No accelerometer available.");
