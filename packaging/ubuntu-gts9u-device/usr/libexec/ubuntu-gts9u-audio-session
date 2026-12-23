@@ -14,6 +14,8 @@ CARD = "alsa_card.platform-sound"
 # stream still names it as target.object.
 CARD_SINK_PREFIX = "alsa_output." + CARD[len("alsa_card."):] + "."
 RETRY_DELAYS = (0, 15, 30)
+# How long the HiFi profile may be up without an output before a rebuild.
+OUTPUT_GRACE = 20
 
 
 def ready(cards, sinks, streams=()):
@@ -120,10 +122,11 @@ def recover(session, *, clock=time.monotonic, sleep=time.sleep, duration=120):
                 session.select_hifi()
                 no_output_since = None
             elif card and "HiFi" in card.get("profiles", {}) and no_output_since is None:
-                # Node creation is asynchronous after a profile selection.
+                # Node creation is asynchronous after a profile selection,
+                # and the S9+ speaker filter can take over 10 s at login.
                 no_output_since = clock()
             elif (retries < len(RETRY_DELAYS) and clock() >= next_restart
-                  and (no_output_since is None or clock() - no_output_since >= 10)):
+                  and (no_output_since is None or clock() - no_output_since >= OUTPUT_GRACE)):
                 # Rebuilding the device is necessary when the early ALSA probe
                 # cached only off/pro-audio. Re-selecting HiFi cannot fix that.
                 retries += 1

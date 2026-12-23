@@ -96,7 +96,6 @@ STATS=/sys/power/suspend_stats
 attempt=1
 while :; do
 	freeze_before=$(cat "$STATS/failed_freeze" 2>/dev/null || echo 0)
-	suspend_before=$(cat "$STATS/failed_suspend" 2>/dev/null || echo 0)
 	log "running the automatic platform suspend/resume cycle (attempt $attempt)"
 	echo platform > "$PM_TEST"
 	if echo mem > "$PM_STATE"; then
@@ -118,18 +117,19 @@ while :; do
 	fi
 	restore_pm_test
 	freeze_after=$(cat "$STATS/failed_freeze" 2>/dev/null || echo 0)
-	suspend_after=$(cat "$STATS/failed_suspend" 2>/dev/null || echo 0)
 	errno=$(head -n1 "$STATS/last_failed_errno" 2>/dev/null || echo 0)
-	# A wake event during early boot (Bluetooth firmware loading, input,
-	# udev) aborts the cycle before the panel is touched: either the
-	# userspace freezer, or the device suspend step with -EBUSY ("Some
-	# devices failed to suspend, or early wake event detected").  Retry
-	# those; a device or UFS failure (another errno) must remain an error.
+	# Early in boot the kernel often refuses the cycle before the panel is
+	# touched: a wake event aborts the userspace freezer, or the transition
+	# returns -EBUSY (a wake event in the device suspend step, "Some devices
+	# failed to suspend, or early wake event detected", or a refusal before
+	# any step starts).  Retry those; a device or UFS failure (another errno)
+	# must remain an error.
 	reason=
 	if [ "$freeze_after" -gt "$freeze_before" ]; then
 		reason='userspace freeze was aborted'
-	elif [ "$suspend_after" -gt "$suspend_before" ] && [ "$errno" = -16 ]; then
-		reason="a wake event aborted it (wake IRQ $(cat /sys/power/pm_wakeup_irq 2>/dev/null || echo unknown))"
+	elif [ "$errno" = -16 ]; then
+		step=$(cat "$STATS/last_failed_step" 2>/dev/null)
+		reason="the kernel was busy (step ${step:-none}, wake IRQ $(cat /sys/power/pm_wakeup_irq 2>/dev/null || echo none))"
 	fi
 	if [ -z "$reason" ] || [ "$attempt" -ge 5 ]; then
 		log 'platform cycle failed; no further automatic retry'
