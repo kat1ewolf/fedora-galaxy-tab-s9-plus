@@ -8,7 +8,7 @@
 Name:           libfprint
 Epoch:          1
 Version:        1.94.100
-Release:        1.gts9p1%{?dist}
+Release:        1.gts9p2%{?dist}
 Summary:        Toolkit for fingerprint scanner
 
 License:        LGPL-2.1-or-later AND NIST-PD
@@ -92,6 +92,11 @@ strings %{buildroot}%{_libdir}/libfprint-2.so.2.* | grep -q el721
 %{_datadir}/gtk-doc/html/libfprint-2/
 
 %changelog
+* Thu Dec 24 2026 Galaxy Tab S9+ port - 1:1.94.100-1.gts9p2
+- EL721: the optical blob as One UI handles it: loaded with operation 81
+  (empty when none is saved) and saved with operation 82 when the device
+  closes, to /var/lib/fprint/.el721/egoptbds.dat.
+
 * Wed Dec 02 2026 Galaxy Tab S9+ port - 1:1.94.100-1.gts9p1
 - Fedora's 1.94.100-1 with the EL721 driver; default drivers, no tests
   subpackage.

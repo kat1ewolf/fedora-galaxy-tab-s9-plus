@@ -89,9 +89,15 @@
 #define EL721_WINDOW_TYPE_SYSFS "/sys/class/lcd/panel/window_type"
 #define CONTROL_BOOTSTRAP 76U
 #define CONTROL_BOOTSTRAP_RESPONSE 1024U
-#define CONTROL_RESET_BDS 81U
-#define CONTROL_LOAD_BDS 82U
-#define EL721_BDS_MAX_CHUNK 3U
+/* The optical background blob (One UI's egoptbds.dat), as One UI's
+ * libsfp_sensor.so handles it: load_bds() sends a saved blob with operation
+ * 81 (chunk index in the scalar, the chunk in the data, an empty call when
+ * there is none, which starts an empty blob), and update_bds() at session
+ * close reads it back with operation 82 (chunk index in the scalar and the
+ * length field, no input) until the TA stops answering 0. */
+#define CONTROL_LOAD_BDS 81U
+#define CONTROL_SAVE_BDS 82U
+#define EL721_BDS_MAX_CHUNKS 4U
 #define CONTROL_CPU_IDLE 83U
 /* Operation 88 looks the running board up in the TA's model table and builds
  * the matcher configuration.  Operation 90 only stores the table index, so
@@ -100,6 +106,9 @@
 #define EL721_MODEL "X916"
 #define EL721_MODEL_FIELD 10U
 #define EL721_BDS_MAX (4U * 1024U * 1024U)
+/* What the TA learned is kept where fprintd may write (fprintd_var_lib_t),
+ * outside the per-user print folders. */
+#define EL721_BDS_PATH "/var/lib/fprint/.el721/egoptbds.dat"
 #define EL721_BDS_CHUNK 0x3000U
 #define ENROLL_INIT_SIZE 0x178U
 #define ENROLL_INIT_OUT_SIZE 0xcU
@@ -167,6 +176,8 @@ struct _El721Qtee
   struct qcomtee_object *output;
   gchar *firmware_directory;
   gboolean loaded_here;
+  /* SHA-256 of the optical blob loaded or last saved, to skip rewriting it. */
+  gchar *bds_checksum;
   gboolean hwvault_loaded_here;
   gboolean gatekeeper_loaded_here;
 };
@@ -828,6 +839,7 @@ el721_qtee_close (El721Qtee *session)
   qcomtee_memory_object_release (session->qis_memory);
   qcomtee_object_refs_dec (session->client_env);
   qcomtee_object_refs_dec (session->root);
+  g_free (session->bds_checksum);
   g_free (session->firmware_directory);
   g_free (session);
 }
@@ -2424,45 +2436,166 @@ el721_qtee_set_active_group (El721Qtee *session,
                                   NULL, 0, NULL, TRUE, error);
 }
 
+static const gchar *
+el721_bds_path (void)
+{
+  const gchar *path = g_getenv ("EL721_BDS_PATH");
+
+  return path && *path ? path : EL721_BDS_PATH;
+}
+
 static gboolean
 el721_qtee_load_bds (El721Qtee *session, GError **error)
 {
   g_autofree gchar *bds = NULL;
+  g_autoptr(GError) local_error = NULL;
+  const gchar *path = el721_bds_path ();
   gsize bds_size = 0;
   gsize offset = 0;
   guint32 chunk_index = 0;
 
-  if (!load_runtime_file (session, "egoptbds.dat", EL721_BDS_MAX,
-                          &bds, &bds_size, error))
-    return FALSE;
+  g_clear_pointer (&session->bds_checksum, g_free);
+  if (!g_file_get_contents (path, &bds, &bds_size, &local_error))
+    {
+      if (!g_error_matches (local_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+        g_warning ("el721: %s", local_error->message);
+      bds_size = 0;
+    }
+  else if (bds_size == 0 || bds_size > EL721_BDS_MAX ||
+           bds_size > (gsize) CONTROL_DATA_MAX * EL721_BDS_MAX_CHUNKS)
+    {
+      g_warning ("el721: ignoring %s (%" G_GSIZE_FORMAT " bytes)", path,
+                 bds_size);
+      bds_size = 0;
+    }
 
-  /* The TA keeps one optical blob and splits the upload in two operations:
-   * CONTROL_RESET_BDS frees whatever it holds, and CONTROL_LOAD_BDS appends,
-   * with the chunk index in the scalar field and CONTROL_DATA_MAX bytes per
-   * chunk.  The first chunk also declares the total size, so index and size
-   * have to agree; the TA answers 51 to an index above three. */
-  if (!el721_qtee_control (session, CONTROL_RESET_BDS, 0, NULL, 0, TRUE,
-                           error))
-    return FALSE;
+  if (bds_size == 0)
+    {
+      g_debug ("init: starting an empty optical blob");
+      return el721_qtee_control (session, CONTROL_LOAD_BDS, 0, NULL, 0, TRUE,
+                                 error);
+    }
+
   while (offset < bds_size)
     {
       gsize chunk_size = MIN ((gsize) CONTROL_DATA_MAX, bds_size - offset);
 
-      if (chunk_index > EL721_BDS_MAX_CHUNK)
-        {
-          g_set_error_literal (error, EL721_ERROR, 1,
-                               "the optical blob needs more chunks than the "
-                               "TA accepts");
-          return FALSE;
-        }
       if (!el721_qtee_control (session, CONTROL_LOAD_BDS, chunk_index,
                                (const guint8 *) bds + offset, chunk_size,
-                               TRUE, error))
-        return FALSE;
+                               TRUE, &local_error))
+        {
+          /* A blob the TA refuses (another TA build, a damaged file) is not
+           * worth losing the reader over: start empty, as a first boot does. */
+          g_warning ("el721: the saved optical blob was refused (%s); "
+                     "starting an empty one", local_error->message);
+          return el721_qtee_control (session, CONTROL_LOAD_BDS, 0, NULL, 0,
+                                     TRUE, error);
+        }
       offset += chunk_size;
       chunk_index++;
     }
+  session->bds_checksum = g_compute_checksum_for_data (G_CHECKSUM_SHA256,
+                                                       (const guchar *) bds,
+                                                       bds_size);
+  g_debug ("init: loaded the optical blob (%" G_GSIZE_FORMAT " bytes, %u "
+           "chunks)", bds_size, chunk_index);
+  return TRUE;
+}
 
+/* Operation 82 for one chunk: the index goes in the scalar and in the length
+ * field, as libsfp_teegw's BAuth_Control_OP fills them for 82. */
+static gboolean
+el721_qtee_save_bds_chunk (El721Qtee *session, guint32 chunk_index,
+                           guint8 *buffer, gsize capacity, gsize *returned,
+                           guint32 *result, GError **error)
+{
+  g_autofree guint8 *body = g_malloc0 (CONTROL_INPUT_SIZE);
+  guint8 *output;
+  guint32 size;
+
+  put_u32 (body, 0, CMD_CONTROL);
+  put_u32 (body, 4, chunk_index);
+  put_u32 (body, 8, CONTROL_SAVE_BDS);
+  put_u32 (body, CONTROL_LENGTH_OFFSET, chunk_index);
+  if (!invoke_body_full (session, CMD_CONTROL, CONTROL_INPUT_SIZE,
+                         CONTROL_OUTPUT_SIZE, body, CONTROL_INPUT_SIZE,
+                         CONTROL_OUTPUT_LENGTH_OFFSET,
+                         (guint32) MIN (capacity, (gsize) CONTROL_DATA_MAX),
+                         &output, error))
+    return FALSE;
+  *result = get_u32 (output, 4);
+  *returned = 0;
+  if (*result != 0)
+    return TRUE;
+  size = get_u32 (output, CONTROL_OUTPUT_LENGTH_OFFSET);
+  if (size > CONTROL_DATA_MAX || size > capacity)
+    {
+      g_set_error (error, EL721_ERROR, 1,
+                   "the optical blob chunk %u has an invalid size %u",
+                   chunk_index, size);
+      return FALSE;
+    }
+  memcpy (buffer, output + CONTROL_OUTPUT_DATA_OFFSET, size);
+  *returned = size;
+  return TRUE;
+}
+
+gboolean
+el721_qtee_save_bds (El721Qtee *session, GError **error)
+{
+  g_autofree guint8 *bds = NULL;
+  g_autofree gchar *dir = NULL;
+  g_autofree gchar *checksum = NULL;
+  const gchar *path = el721_bds_path ();
+  gsize total = 0;
+  guint32 chunk_index;
+
+  g_return_val_if_fail (session != NULL, FALSE);
+  bds = g_malloc (EL721_BDS_MAX);
+  for (chunk_index = 0; chunk_index < EL721_BDS_MAX_CHUNKS; chunk_index++)
+    {
+      gsize returned = 0;
+      guint32 result = 0;
+
+      if (!el721_qtee_save_bds_chunk (session, chunk_index, bds + total,
+                                      EL721_BDS_MAX - total, &returned,
+                                      &result, error))
+        return FALSE;
+      g_debug ("save: optical blob chunk %u: result %u, %" G_GSIZE_FORMAT
+               " bytes", chunk_index, result, returned);
+      /* update_bds() keeps asking until the TA answers non-zero. */
+      if (result != 0 || returned == 0)
+        break;
+      total += returned;
+      if (total >= EL721_BDS_MAX)
+        break;
+    }
+  if (total == 0)
+    {
+      g_set_error_literal (error, EL721_ERROR, 1,
+                           "the TA returned no optical blob");
+      return FALSE;
+    }
+  checksum = g_compute_checksum_for_data (G_CHECKSUM_SHA256, bds, total);
+  if (g_strcmp0 (checksum, session->bds_checksum) == 0)
+    {
+      g_debug ("save: the optical blob is unchanged");
+      return TRUE;
+    }
+  dir = g_path_get_dirname (path);
+  if (g_mkdir_with_parents (dir, 0700) != 0)
+    {
+      g_set_error (error, G_FILE_ERROR, g_file_error_from_errno (errno),
+                   "cannot create %s: %s", dir, g_strerror (errno));
+      return FALSE;
+    }
+  if (!g_file_set_contents_full (path, (const gchar *) bds, total,
+                                 G_FILE_SET_CONTENTS_CONSISTENT, 0600, error))
+    return FALSE;
+  g_free (session->bds_checksum);
+  session->bds_checksum = g_steal_pointer (&checksum);
+  g_debug ("save: wrote the optical blob (%" G_GSIZE_FORMAT " bytes) to %s",
+           total, path);
   return TRUE;
 }
 
