@@ -4269,3 +4269,56 @@ light / covered with the slider at mid, and the same after a sleep.
   package versions (~130 files, ~50 s for everything, ~240 kB) and redacts
   network names, MACs, public IPs, login/host names and serials, including
   the USB gadget serial; no leak found in a full report on the tablet.
+
+## 2026-12-23: automatic brightness the way Android does it (gnome-settings-daemon 1:51.1-2.gts9p2)
+
+With 1:51.1-2.gts9p1 installed, automatic brightness works but the owner
+found it too sensitive: it changes brightness often. From the code:
+gsd-power's moving average has a time constant of about 1.6 s and no dead
+band, a target goes to gnome-shell every 100 ms, and the target is the
+light level scaled linearly against 1.5 times the level at the last slider
+change (`brightness = lux * 100 / (1.5 * ref)`). At a 100 lux reference, a
+shadow to 50 lux takes the target from 67 % to 33 % within a few seconds;
+gnome-shell 51 applies each target at once (`brightnessManager.js`, no
+animation).
+
+Android's AutomaticBrightnessController instead averages over a short and a
+long window, moves the ambient level only when both leave a band around it
+(+10 %, −20 %) for a debounce time (4 s up, 8 s down), maps lux to
+brightness through a fixed curve and ramps slowly. A prototype of that
+logic (Python, outside the repository) ran on the tablet with
+`ambient-enabled` off and called
+`org.gnome.Shell.Brightness.SetAutoBrightnessTarget` itself; that call has
+no sender check. The owner, slider at the middle, room light on and off:
+"feels better, dimming is a bit slow" with Android's 8 s darkening debounce
+and a 10 %/s ramp down (about 14 s from 68 % to 10 %, of which 8.5 s
+waiting); "dimming feels good" with 4 s and 20 %/s (about 7–8 s).
+
+`gsd-power-ambient-android-style.patch` (after the dark-and-sensor-restart
+patch) puts the tuned logic into gsd-power:
+
+| Setting | Value |
+| ------- | ----- |
+| Sampling | cached `LightLevel` every 250 ms (replaces the settle timer) |
+| Averages | 2 s and 10 s |
+| Dead band | brighten above max(1.10 × ambient, ambient + 3 lux), darken below min(0.80 × ambient, ambient − 3 lux), both averages |
+| Debounce | 4 s either way |
+| Curve | over log10(1 + lux): 0 → 10 %, 5 → 20 %, 20 → 30 %, 100 → 45 %, 300 → 58 %, 1000 → 75 %, 3000 → 90 %, 10000 → 100 % |
+| Ramp | 25 %/s up, 20 %/s down, a target every 100 ms while moving |
+
+gnome-shell still adds the slider as a bias, so the slider-change
+normalisation is no longer used. A new claim (session, unblank, the sensor
+service restarting) starts from its first reading and sends its target at
+once. `scripts/test-ambient-android-style.py` compiles the patched
+functions with fake I/O and runs a passing shadow, noise, lights off, a
+dark room, 2 lux in the dead band, lights on and a restart.
+
+Checked: both patches apply in order to the 51.1 tarball.
+`scripts/build-rpms.sh gnome-settings-daemon` built 1:51.1-2.gts9p2 on the
+tablet itself (its podman Fedora 45 container), with no warnings in
+gsd-power-manager.c. The test passed in the same container: lights off
+retargets after 6.25 s and ramps in 1.75 s, lights on after 4.25 s and
+1.95 s. Installed, gsd-power restarted (`RefuseManualStop`, so by killing
+the process; `Restart=on-failure` brings it back). Owner: "works the same as
+the prototype". Not yet checked: the same after a sleep.
+

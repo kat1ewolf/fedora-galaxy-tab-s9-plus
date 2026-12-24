@@ -1,0 +1,423 @@
+Subject: power: automatic brightness the way Android does it
+
+Applies after gsd-power-ambient-dark-and-sensor-restart.patch.
+
+gsd-power 51 follows every light reading within about 1.6 s (a moving
+average with no dead band), sends a new target 10 times a second, and
+scales it linearly from the level at the last slider change. On the Galaxy
+Tab S9+ a hand's shadow or a head moving over the sensor visibly changes
+the panel's brightness.
+
+This replaces that with what Android's AutomaticBrightnessController does:
+
+- the cached LightLevel is sampled every 250 ms (iio-sensor-proxy reports
+  only changes, so a steady level still counts for every sample; this also
+  replaces the earlier patch's settle timer) and averaged over 2 s and
+  10 s;
+- the ambient level moves only when both averages leave a dead band
+  around it, +10 % to brighten and -20 % to darken with at least 3 lux
+  either way, and stay out for 4 s (Android darkens after 8 s, which felt
+  slow on the tablet);
+- the target comes from a fixed curve over log10 (1 + lux): 10 % at 0 lux,
+  45 % at 100, 75 % at 1000, 100 % at 10000;
+- the target is approached at 25 % of the range per second up and 20 %
+  down, sent every 100 ms while it moves, instead of in one step.
+
+The brightness slider keeps working: gnome-shell adds it to the target as a
+bias (target + slider - 0.5). The normalisation against the slider-change
+level is no longer used. A new claim (session, unblank, sensor service
+restart) starts from its first reading and sends that target at once.
+
+Tuned on the tablet with a Python prototype of the same logic, through
+org.gnome.Shell.Brightness.SetAutoBrightnessTarget, with the owner.
+
+diff --git a/plugins/power/gsd-power-manager.c b/plugins/power/gsd-power-manager.c
+index 1500df9..45278f9 100644
+--- a/plugins/power/gsd-power-manager.c
++++ b/plugins/power/gsd-power-manager.c
+@@ -22,6 +22,7 @@
+ 
+ #include "config.h"
+ 
++#include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <glib/gi18n.h>
+@@ -99,10 +100,51 @@
+  * The value has been chosen arbitrarily but seems to work in practice. */
+ #define GSD_AMBIENT_NORMALIZE_CONSTANT (1.5f)
+ 
+-/* how often to step the moving average while it converges on a steady
+- * reading, and how close (in percent) counts as converged */
+-#define GSD_AMBIENT_SETTLE_INTERVAL_MS 500
+-#define GSD_AMBIENT_SETTLE_PERCENT     0.5
++/* Automatic brightness the way Android's AutomaticBrightnessController
++ * does it, instead of the moving average above (which follows every
++ * reading within about 1.6 s, so a hand's shadow moves the panel):
++ *
++ * - the light level is sampled every GSD_AMBIENT_SAMPLE_MS and averaged
++ *   over a short and a long window;
++ * - the ambient level moves only when both averages leave a dead band
++ *   around it (+10 % to brighten, -20 % to darken, at least a few lux)
++ *   and stay out for the debounce time;
++ * - the target comes from a fixed curve over log(lux), and is approached
++ *   at a limited rate instead of in one step.
++ *
++ * gnome-shell still adds the brightness slider to the target as a bias
++ * (target + slider - 0.5), so the slider keeps working. The darkening
++ * debounce is 4 s, not Android's 8 s, which felt slow on the S9+. */
++#define GSD_AMBIENT_SAMPLE_MS             250
++#define GSD_AMBIENT_RAMP_MS               100
++#define GSD_AMBIENT_SHORT_HORIZON_US      (2 * G_USEC_PER_SEC)
++#define GSD_AMBIENT_LONG_HORIZON_US       (10 * G_USEC_PER_SEC)
++#define GSD_AMBIENT_MAX_SAMPLES           64
++#define GSD_AMBIENT_BRIGHTEN_RATIO        1.10
++#define GSD_AMBIENT_DARKEN_RATIO          0.80
++#define GSD_AMBIENT_BRIGHTEN_MIN_LUX      3.0
++#define GSD_AMBIENT_DARKEN_MIN_LUX        3.0
++#define GSD_AMBIENT_BRIGHTEN_DEBOUNCE_US  (4 * G_USEC_PER_SEC)
++#define GSD_AMBIENT_DARKEN_DEBOUNCE_US    (4 * G_USEC_PER_SEC)
++/* fraction of the full range per second */
++#define GSD_AMBIENT_RAMP_UP_PER_S         0.25
++#define GSD_AMBIENT_RAMP_DOWN_PER_S       0.20
++
++/* lux -> target (0..1, before the slider bias), interpolated over
++ * log10 (1 + lux) */
++static const struct {
++        gdouble lux;
++        gdouble target;
++} ambient_curve[] = {
++        {     0.0, 0.10 },
++        {     5.0, 0.20 },
++        {    20.0, 0.30 },
++        {   100.0, 0.45 },
++        {   300.0, 0.58 },
++        {  1000.0, 0.75 },
++        {  3000.0, 0.90 },
++        { 10000.0, 1.00 },
++};
+ 
+ #define GSD_OVERLAPPING_SLEEP_WARNING_SEPARATION 30 /* Seconds */
+ 
+@@ -185,7 +227,16 @@ struct _GsdPowerManager
+         gdouble                  ambient_norm_value;
+         gint64                   ambient_update_last_time;
+         gint64                   ambient_set_last_time;
+-        guint                    ambient_settle_id;
++        guint                    ambient_sample_id;
++        guint                    ambient_ramp_id;
++        gint64                   ambient_sample_time[GSD_AMBIENT_MAX_SAMPLES];
++        gdouble                  ambient_sample_lux[GSD_AMBIENT_MAX_SAMPLES];
++        guint                    ambient_n_samples;
++        gdouble                  ambient_lux;           /* < 0: no reading yet */
++        gint                     ambient_pending;       /* +1 brighten, -1 darken, 0 none */
++        gint64                   ambient_pending_since;
++        gdouble                  ambient_goal;
++        gdouble                  ambient_shown;         /* < 0: nothing sent yet */
+ 
+         /* Power Profiles */
+         GDBusProxy              *power_profiles_proxy;
+@@ -252,6 +303,7 @@ static gboolean  idle_is_session_inhibited (GsdPowerManager *manager, GsmInhibit
+ static void      idle_triggered_idle_cb (GnomeIdleMonitor *monitor, guint watch_id, gpointer user_data);
+ static void      idle_became_active_cb (GnomeIdleMonitor *monitor, guint watch_id, gpointer user_data);
+ static void      iio_proxy_changed (GsdPowerManager *manager);
++static void      ambient_reset (GsdPowerManager *manager);
+ static void      iio_proxy_changed_cb (GDBusProxy *proxy, GVariant *changed_properties, GStrv invalidated_properties, gpointer user_data);
+ 
+ static void      initable_iface_init (GInitableIface *initable_iface);
+@@ -1367,11 +1419,14 @@ iio_proxy_claim_light (GsdPowerManager *manager,
+                        gboolean         active)
+ {
+         if (!active)
+-                g_clear_handle_id (&manager->ambient_settle_id, g_source_remove);
++                ambient_reset (manager);
+         if (manager->iio_proxy == NULL)
+                 return;
+         if (manager->light_claimed == !!active)
+                 return;
++        /* a new claim starts from its first reading */
++        if (active)
++                ambient_reset (manager);
+ 
+         /* FIXME:
+          * Remove when iio-sensor-proxy sends events only to clients instead
+@@ -2987,29 +3042,91 @@ logind_proxy_signal_cb (GDBusProxy  *proxy,
+ 
+ static void iio_proxy_changed (GsdPowerManager *manager);
+ 
+-/* iio-sensor-proxy only reports a light level when it changes, so a steady
+- * reading (a dark room's constant 0 lux) arrives once and the moving average
+- * would stop partway to it. Step it again until it has converged. */
++static gdouble
++ambient_curve_target (gdouble lux)
++{
++        gdouble x = log10 (1.0 + MAX (lux, 0.0));
++        guint i;
++
++        if (x <= log10 (1.0 + ambient_curve[0].lux))
++                return ambient_curve[0].target;
++        for (i = 1; i < G_N_ELEMENTS (ambient_curve); i++) {
++                gdouble x0 = log10 (1.0 + ambient_curve[i - 1].lux);
++                gdouble x1 = log10 (1.0 + ambient_curve[i].lux);
++
++                if (x <= x1)
++                        return ambient_curve[i - 1].target +
++                               (x - x0) / (x1 - x0) *
++                               (ambient_curve[i].target - ambient_curve[i - 1].target);
++        }
++        return ambient_curve[G_N_ELEMENTS (ambient_curve) - 1].target;
++}
++
++static void
++ambient_reset (GsdPowerManager *manager)
++{
++        g_clear_handle_id (&manager->ambient_sample_id, g_source_remove);
++        g_clear_handle_id (&manager->ambient_ramp_id, g_source_remove);
++        manager->ambient_n_samples = 0;
++        manager->ambient_lux = -1.0;
++        manager->ambient_pending = 0;
++        manager->ambient_pending_since = 0;
++        manager->ambient_goal = -1.0;
++        manager->ambient_shown = -1.0;
++}
++
+ static gboolean
+-ambient_settle_cb (gpointer user_data)
++ambient_ramp_cb (gpointer user_data)
+ {
+         GsdPowerManager *manager = user_data;
++        gdouble rate, step;
+ 
+-        manager->ambient_settle_id = 0;
+-        if (manager->light_claimed)
+-                iio_proxy_changed (manager);
+-        return G_SOURCE_REMOVE;
++        rate = manager->ambient_goal > manager->ambient_shown ?
++                GSD_AMBIENT_RAMP_UP_PER_S : GSD_AMBIENT_RAMP_DOWN_PER_S;
++        step = rate * GSD_AMBIENT_RAMP_MS / 1000.0;
++
++        if (fabs (manager->ambient_goal - manager->ambient_shown) <= step)
++                manager->ambient_shown = manager->ambient_goal;
++        else
++                manager->ambient_shown += copysign (step, manager->ambient_goal - manager->ambient_shown);
++
++        shell_brightness_set_auto_target (manager, manager->ambient_shown);
++
++        if (manager->ambient_shown == manager->ambient_goal) {
++                manager->ambient_ramp_id = 0;
++                return G_SOURCE_REMOVE;
++        }
++        return G_SOURCE_CONTINUE;
+ }
+ 
+ static void
+-iio_proxy_changed (GsdPowerManager *manager)
++ambient_set_goal (GsdPowerManager *manager,
++                  gdouble          goal)
++{
++        manager->ambient_goal = goal;
++
++        /* the first target after a claim is sent at once */
++        if (manager->ambient_shown < 0.0) {
++                manager->ambient_shown = goal;
++                shell_brightness_set_auto_target (manager, goal);
++                return;
++        }
++        if (manager->ambient_ramp_id == 0 && manager->ambient_shown != goal)
++                manager->ambient_ramp_id = g_timeout_add (GSD_AMBIENT_RAMP_MS,
++                                                          ambient_ramp_cb,
++                                                          manager);
++}
++
++static void
++ambient_sample (GsdPowerManager *manager)
+ {
+         g_autoptr (GVariant) val_has = NULL;
+         g_autoptr (GVariant) val_als = NULL;
+-        gdouble ambient_last_absolute;
+-        gdouble brightness;
+-        gdouble alpha;
+-        gint64 current_time;
++        gdouble lux, sum_short = 0.0, sum_long = 0.0;
++        gdouble short_avg, long_avg, up, down;
++        guint i, n, n_short = 0;
++        gint direction = 0;
++        gint64 now, debounce = 0;
+ 
+         /* no display hardware */
+         if (!shell_brightness_has_control (manager))
+@@ -3025,65 +3142,109 @@ iio_proxy_changed (GsdPowerManager *manager)
+                 return;
+         val_als = g_dbus_proxy_get_cached_property (manager->iio_proxy, "LightLevel");
+         /* 0 is a valid reading: some sensors report exactly 0 lux in a dark
+-         * room, and dropping it would keep the last lit target forever. */
+-        if (val_als == NULL || g_variant_get_double (val_als) < 0.f)
++         * room. */
++        if (val_als == NULL || g_variant_get_double (val_als) < 0.0)
+                 return;
+-        ambient_last_absolute = g_variant_get_double (val_als);
+-        g_debug ("Read absolute light level: %f", ambient_last_absolute);
+-
+-        /* the user has asked to renormalize */
+-        if (manager->ambient_norm_required) {
+-                /* 0 lux cannot be the baseline (it would divide by zero):
+-                 * wait for the first lit reading. */
+-                if (ambient_last_absolute <= 0.f)
+-                        return;
++        lux = g_variant_get_double (val_als);
++        now = g_get_monotonic_time ();
++
++        /* keep the long window, and room for this reading */
++        n = 0;
++        for (i = 0; i < manager->ambient_n_samples; i++) {
++                if (now - manager->ambient_sample_time[i] > GSD_AMBIENT_LONG_HORIZON_US)
++                        continue;
++                manager->ambient_sample_time[n] = manager->ambient_sample_time[i];
++                manager->ambient_sample_lux[n] = manager->ambient_sample_lux[i];
++                n++;
++        }
++        if (n == GSD_AMBIENT_MAX_SAMPLES) {
++                memmove (manager->ambient_sample_time, manager->ambient_sample_time + 1,
++                         (n - 1) * sizeof (manager->ambient_sample_time[0]));
++                memmove (manager->ambient_sample_lux, manager->ambient_sample_lux + 1,
++                         (n - 1) * sizeof (manager->ambient_sample_lux[0]));
++                n--;
++        }
++        manager->ambient_sample_time[n] = now;
++        manager->ambient_sample_lux[n] = lux;
++        manager->ambient_n_samples = ++n;
++
++        for (i = 0; i < n; i++) {
++                sum_long += manager->ambient_sample_lux[i];
++                if (now - manager->ambient_sample_time[i] <= GSD_AMBIENT_SHORT_HORIZON_US) {
++                        sum_short += manager->ambient_sample_lux[i];
++                        n_short++;
++                }
++        }
++        short_avg = sum_short / n_short;
++        long_avg = sum_long / n;
+ 
+-                g_debug ("Normalizing light level");
++        if (manager->ambient_lux < 0.0) {
++                g_debug ("Ambient light %.1f lux, first reading", lux);
++                manager->ambient_lux = lux;
++                ambient_set_goal (manager, ambient_curve_target (lux));
++                return;
++        }
+ 
+-                manager->ambient_norm_value = ambient_last_absolute * GSD_AMBIENT_NORMALIZE_CONSTANT;
+-                if (manager->ambient_accumulator <= 0.f)
+-                        manager->ambient_accumulator = 100.f / GSD_AMBIENT_NORMALIZE_CONSTANT;
++        up = MAX (manager->ambient_lux * GSD_AMBIENT_BRIGHTEN_RATIO,
++                  manager->ambient_lux + GSD_AMBIENT_BRIGHTEN_MIN_LUX);
++        down = MIN (manager->ambient_lux * GSD_AMBIENT_DARKEN_RATIO,
++                    manager->ambient_lux - GSD_AMBIENT_DARKEN_MIN_LUX);
++        if (short_avg >= up && long_avg >= up) {
++                direction = 1;
++                debounce = GSD_AMBIENT_BRIGHTEN_DEBOUNCE_US;
++        } else if (short_avg <= down && long_avg <= down) {
++                direction = -1;
++                debounce = GSD_AMBIENT_DARKEN_DEBOUNCE_US;
++        }
+ 
+-                manager->ambient_norm_required = FALSE;
++        if (direction == 0) {
++                manager->ambient_pending = 0;
++                return;
++        }
++        if (manager->ambient_pending != direction) {
++                manager->ambient_pending = direction;
++                manager->ambient_pending_since = now;
++                return;
+         }
++        if (now - manager->ambient_pending_since < debounce)
++                return;
+ 
+-        /* time-weighted constant for moving average */
+-        current_time = g_get_monotonic_time();
+-        if (manager->ambient_update_last_time)
+-                alpha = 1.0f / (1.0f + (GSD_AMBIENT_TIME_CONSTANT / (current_time - manager->ambient_update_last_time)));
+-        else
+-                alpha = 0.0f;
+-        manager->ambient_update_last_time = current_time;
++        g_debug ("Ambient light %.1f -> %.1f lux (long %.1f), target %.3f",
++                 manager->ambient_lux, short_avg, long_avg,
++                 ambient_curve_target (short_avg));
++        manager->ambient_lux = short_avg;
++        manager->ambient_pending = 0;
++        ambient_set_goal (manager, ambient_curve_target (short_avg));
++}
+ 
+-        /* calculate exponential weighted moving average */
+-        brightness = ambient_last_absolute * 100.f / manager->ambient_norm_value;
+-        brightness = MIN (brightness, 100.f);
+-        brightness = MAX (brightness, 0.f);
++static gboolean
++ambient_sample_cb (gpointer user_data)
++{
++        GsdPowerManager *manager = user_data;
+ 
+-        manager->ambient_accumulator = (alpha * brightness) +
+-                (1.0 - alpha) * manager->ambient_accumulator;
++        if (!manager->light_claimed || manager->iio_proxy == NULL) {
++                manager->ambient_sample_id = 0;
++                return G_SOURCE_REMOVE;
++        }
++        ambient_sample (manager);
++        return G_SOURCE_CONTINUE;
++}
+ 
+-        /* no valid readings yet */
+-        if (manager->ambient_accumulator < 0.f)
++/* Readings are taken by the sampling timer from the cached property, so a
++ * steady level (iio-sensor-proxy reports only changes) still counts for
++ * every sample. A claim or a change only makes sure the timer runs. */
++static void
++iio_proxy_changed (GsdPowerManager *manager)
++{
++        if (!manager->light_claimed || manager->iio_proxy == NULL)
++                return;
++        if (manager->ambient_sample_id != 0)
+                 return;
+ 
+-        g_debug ("Calculated new target brightness from ambient: %.1f%%",
+-                 manager->ambient_accumulator);
+-
+-        if (current_time - manager->ambient_set_last_time >= GSD_AMBIENT_SEND_UPDATE_INTERVAL) {
+-                shell_brightness_set_auto_target (manager,
+-                                                  manager->ambient_accumulator / 100.0);
+-                manager->ambient_set_last_time = current_time;
+-        }
+-
+-        if (ABS (manager->ambient_accumulator - brightness) > GSD_AMBIENT_SETTLE_PERCENT) {
+-                if (manager->ambient_settle_id == 0)
+-                        manager->ambient_settle_id = g_timeout_add (GSD_AMBIENT_SETTLE_INTERVAL_MS,
+-                                                                    ambient_settle_cb,
+-                                                                    manager);
+-        } else {
+-                g_clear_handle_id (&manager->ambient_settle_id, g_source_remove);
+-        }
++        ambient_sample (manager);
++        manager->ambient_sample_id = g_timeout_add (GSD_AMBIENT_SAMPLE_MS,
++                                                    ambient_sample_cb,
++                                                    manager);
+ }
+ 
+ static void
+@@ -3123,7 +3284,7 @@ iio_proxy_vanished_cb (GDBusConnection *connection,
+         g_clear_object (&manager->iio_proxy);
+         /* The claim went with the old service: a restarted iio-sensor-proxy
+          * must be claimed again when it appears, not skipped as claimed. */
+-        g_clear_handle_id (&manager->ambient_settle_id, g_source_remove);
++        ambient_reset (manager);
+         manager->light_claimed = FALSE;
+ }
+ 
+@@ -3222,6 +3383,7 @@ gsd_power_manager_startup (GApplication *app)
+         manager->ambient_norm_value = -1.f;
+         manager->ambient_update_last_time = 0;
+         manager->ambient_set_last_time = 0;
++        ambient_reset (manager);
+ 
+         /* Set up a delay inhibitor to be informed about suspend attempts */
+         g_signal_connect (manager->logind_proxy, "g-signal",
