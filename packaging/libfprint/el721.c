@@ -1252,12 +1252,7 @@ static void
 el721_close (FpDevice *device)
 {
   FpiDeviceEl721 *self = FPI_DEVICE_EL721 (device);
-  g_autoptr(GError) error = NULL;
   action_cleanup (self);
-  /* One UI saves the optical blob when its session closes, and loads it
-   * again at the next prepare. */
-  if (self->qtee && !el721_qtee_save_bds (self->qtee, &error))
-    g_warning ("el721: the optical blob was not saved: %s", error->message);
   el721_qtee_close (self->qtee);
   self->qtee = NULL;
   g_clear_pointer (&self->sysfs_path, g_free);

@@ -93,9 +93,10 @@ strings %{buildroot}%{_libdir}/libfprint-2.so.2.* | grep -q el721
 
 %changelog
 * Thu Dec 24 2026 Galaxy Tab S9+ port - 1:1.94.100-1.gts9p2
-- EL721: the optical blob as One UI handles it: loaded with operation 81
-  (empty when none is saved) and saved with operation 82 when the device
-  closes, to /var/lib/fprint/.el721/egoptbds.dat.
+- EL721: no optical blob file.  Every session starts an empty blob with
+  operation 81, as the driver did in effect before (it sent the file to 82,
+  which ignores its input).  Loading a saved blob, as One UI does, made
+  enrolment much worse on the tablet.
 
 * Wed Dec 02 2026 Galaxy Tab S9+ port - 1:1.94.100-1.gts9p1
 - Fedora's 1.94.100-1 with the EL721 driver; default drivers, no tests
