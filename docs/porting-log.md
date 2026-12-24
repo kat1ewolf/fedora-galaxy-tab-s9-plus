@@ -4239,3 +4239,33 @@ light / covered with the slider at mid, and the same after a sleep.
   `stm_fts1ba90a.high_sensitivity`, sent at start, after low-power mode and
   when scanning restarts (the driver now sends 0x61 as the stock one does);
   Galaxy Companion's System page has the switch.
+
+## 2026-12-23: Fingerprint optical data from Android, developer additions, bug reports
+
+- **Issue #7 (Mac picks the role at random):** `sm5714_usbpd_start_toggling`
+  hands a DRP port to the SM5714's autonomous DRP engine (`CC_CNTL1=0x40`)
+  whatever TCPM's preferred role is, so `try-power-role = "sink"` has no
+  effect and two dual-role ports settle by toggle timing. No Mac here:
+  asked the reporter for TCPM logs (`/sys/kernel/debug/usb/tcpm-9-0033/log`,
+  drained by reading) for both outcomes and for a manual PR swap
+  (`echo sink > /sys/class/typec/port0/power_role`). Either a Try.SNK in
+  `start_toggling` or a swap after a source attach follows from that.
+- **egoptbds.dat (issue #1):** `gts9p-fingerprint-calibration` (gts9p-device)
+  imports a file named egoptbds.dat or Android's copy (left by the Dualboot
+  app in `/var/lib/gts9p-fingerprint/inbox`, imported by a boot unit), keeps
+  it in `/var/lib/gts9p-fingerprint/egoptbds.dat` (the provisioner prefers it
+  to the packaged generic one), installs it where libfprint reads it and
+  publishes `status.json` (generic/android/file/efs). Galaxy Companion warns
+  on the Fingerprint page while the generic one is in use and offers a file
+  picker; the Dualboot app copies Android's
+  (`/data/vendor/biometrics/meta/egoptbds.dat`) once automatically, again on
+  request, or to `/storage/emulated/0`. Tested on the tablet: import, inbox,
+  wrong-name refusal, reset, fprintd still opening the reader. The owner's
+  saved file is identical to the packaged generic one (it came from this S9+).
+- **Developer page:** current refresh rate (`panel_refresh`, now 0644, and
+  the new `panel_drive`, kernel 981), the fingerprint data source with
+  "hide the warning" and "reset to generic", and a bug report dialog.
+  `galaxy-companion-bug-report` (polkit, read-only) collects 15 areas plus
+  package versions (~130 files, ~50 s for everything, ~240 kB) and redacts
+  network names, MACs, public IPs, login/host names and serials, including
+  the USB gadget serial; no leak found in a full report on the tablet.
