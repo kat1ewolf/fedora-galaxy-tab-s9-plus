@@ -90,9 +90,10 @@ class CalibrationSearch(unittest.TestCase):
         (root / 'biometrics/meta/egis_calibration_data.bin').symlink_to(outside)
         self.assertIsNone(self.find(root))
 
-    def test_no_optical_blob_is_provisioned(self):
-        # The driver starts an empty blob every session; none is looked for.
-        self.assertNotIn('EFS_OPTICAL_PATTERNS', MODULE)
+    def test_the_optical_blob_uses_its_own_patterns(self):
+        root = self.efs('biometrics/meta/egoptbds_0.dat')
+        found = MODULE['efs_candidate'](root, MODULE['EFS_OPTICAL_PATTERNS'], 1024)
+        self.assertIsNotNone(found)
 
 
 class RuntimeFailureKeepsTheFirmware(unittest.TestCase):

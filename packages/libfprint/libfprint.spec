@@ -8,7 +8,7 @@
 Name:           libfprint
 Epoch:          1
 Version:        1.94.100
-Release:        1.gts9p2%{?dist}
+Release:        1.gts9p1%{?dist}
 Summary:        Toolkit for fingerprint scanner
 
 License:        LGPL-2.1-or-later AND NIST-PD
@@ -92,12 +92,6 @@ strings %{buildroot}%{_libdir}/libfprint-2.so.2.* | grep -q el721
 %{_datadir}/gtk-doc/html/libfprint-2/
 
 %changelog
-* Thu Dec 24 2026 Galaxy Tab S9+ port - 1:1.94.100-1.gts9p2
-- EL721: no optical blob file.  Every session starts an empty blob with
-  operation 81, as the driver did in effect before (it sent the file to 82,
-  which ignores its input).  Loading a saved blob, as One UI does, made
-  enrolment much worse on the tablet.
-
 * Wed Dec 02 2026 Galaxy Tab S9+ port - 1:1.94.100-1.gts9p1
 - Fedora's 1.94.100-1 with the EL721 driver; default drivers, no tests
   subpackage.

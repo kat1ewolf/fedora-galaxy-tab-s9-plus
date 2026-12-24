@@ -75,10 +75,12 @@ TA_NAMES = ('dualfp', 'skeymast', 'hwvault')
 TA_SEGMENTS = 9
 # Limits match el721-qtee.c (PREPARE_DATA_MAX and EL721_BDS_MAX).
 CALIBRATION_MAX = 0x80000
+OPTICAL_MAX = 4 * 1024 * 1024
 # Samsung keeps the biometrics metadata in sec_efs on this model; efs is
 # only a fallback for a layout that differs.
 EFS_PARTITIONS = ('sec_efs', 'efs')
 EFS_CALIBRATION = 'biometrics/meta/egis_calibration_data.bin'
+EFS_OPTICAL = 'biometrics/meta/egoptbds.dat'
 # The canonical paths first, then a search of the same directory tree.  One
 # hard-coded path is the difference between a unit calibrating itself and
 # silently running on the development unit's calibration, which is what the
@@ -86,6 +88,7 @@ EFS_CALIBRATION = 'biometrics/meta/egis_calibration_data.bin'
 EFS_CALIBRATION_PATTERNS = (EFS_CALIBRATION,
                             'biometrics/**/egis_calibration*.bin',
                             'biometrics/**/*calibration_data*.bin')
+EFS_OPTICAL_PATTERNS = (EFS_OPTICAL, 'biometrics/**/egoptbds*.dat')
 # Where `dmsetup create` publishes a multi-extent logical partition.
 DEV_MAPPER = Path('/dev/mapper')
 
@@ -507,14 +510,28 @@ def collect_firmware(stage, report):
             report['sources']['calib.dat'] = {
                 'from': label + ':' + source.relative_to(root).as_posix(),
                 'sha256': sha256(firmware / 'calib.dat')}
+            optical = efs_candidate(root, EFS_OPTICAL_PATTERNS, OPTICAL_MAX)
+            if optical is not None:
+                copy_into(optical, firmware / 'egoptbds.dat', 0o600)
+                check_size(firmware / 'egoptbds.dat', OPTICAL_MAX, 'egoptbds.dat')
+                report['sources']['egoptbds.dat'] = {
+                    'from': label + ':' + optical.relative_to(root).as_posix(),
+                    'sha256': sha256(firmware / 'egoptbds.dat')}
             calibrated = label
             break
     if calibrated is None:
         raise ProvisionError('neither %s has %s; this unit cannot be calibrated from itself'
                              % (' nor '.join(EFS_PARTITIONS), EFS_CALIBRATION))
-    # No optical blob (egoptbds.dat): the driver starts an empty one every
-    # session, which recognises better than loading any saved blob
-    # (packaging/libfprint/el721-qtee.c, el721_qtee_start_bds).
+    if not (firmware / 'egoptbds.dat').exists():
+        packaged = PACKAGED_FIRMWARE / 'egoptbds.dat'
+        if not packaged.is_file():
+            raise ProvisionError('no optical blob (egoptbds.dat) in EFS or in the packaged firmware')
+        copy_into(packaged, firmware / 'egoptbds.dat', 0o600)
+        check_size(firmware / 'egoptbds.dat', OPTICAL_MAX, 'egoptbds.dat')
+        # The packaged file is the fingerprint TA's own empty blob, the same on
+        # every unit (2026-12-24: the TA's read-back returned it byte for byte).
+        report['sources']['egoptbds.dat'] = {'from': 'package:' + str(packaged),
+                                             'sha256': sha256(packaged)}
 
 
 def efs_candidate(root, patterns, limit):
@@ -675,7 +692,7 @@ def current_state():
     """What is installed, without touching the hardware."""
     state = {'firmware': FIRMWARE.is_dir() and all(
         (FIRMWARE / ('%s.b00' % n)).is_file() for n in TA_NAMES) and
-        (FIRMWARE / 'calib.dat').is_file(),
+        (FIRMWARE / 'calib.dat').is_file() and (FIRMWARE / 'egoptbds.dat').is_file(),
         'runtime': RUNTIME.is_dir() and MANIFEST.is_file(),
         'runtime_complete': False, 'provenance': None}
     if state['runtime']:

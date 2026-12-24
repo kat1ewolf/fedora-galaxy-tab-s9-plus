@@ -3,7 +3,9 @@
 # fingerprint app) and three libraries preloaded into the Android SPU daemons
 # the secure service runs under Bionic.  Used by gts9p-device's
 # ubuntu-gts9u-fingerprint-secure; the daemons themselves are provisioned at
-# boot from the tablet's own partitions.
+# boot from the tablet's own partitions.  Also the optical sensor's BDS blob
+# (egoptbds.dat, model data), the provisioner's fallback for units without
+# one in EFS.
 %global debug_package %{nil}
 %global qtee %{_prefix}/lib/gts9p-qtee
 
@@ -51,6 +53,8 @@ gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-function -O2 \
 install -Dm0755 ubuntu-gts9u-fingerprint-secure-owner %{buildroot}%{_libexecdir}/ubuntu-gts9u-fingerprint-secure-owner
 install -d %{buildroot}%{_prefix}/lib/ubuntu-gts9u/fingerprint
 install -m0644 liblog_capture.so libvmmem.so libhardware_legacy.so %{buildroot}%{_prefix}/lib/ubuntu-gts9u/fingerprint/
+sha256sum -c SHA256SUMS
+install -Dm0644 egoptbds.dat %{buildroot}%{_prefix}/lib/firmware/gts9u/fingerprint/egoptbds.dat
 
 %check
 # What the validated hand-built shims exported and imported.
@@ -67,12 +71,11 @@ check libhardware_legacy.so 'acquire_wake_lock release_wake_lock ' ''
 %{_libexecdir}/ubuntu-gts9u-fingerprint-secure-owner
 %dir %{_prefix}/lib/ubuntu-gts9u
 %{_prefix}/lib/ubuntu-gts9u/fingerprint/
+%dir %{_prefix}/lib/firmware/gts9u
+%dir %{_prefix}/lib/firmware/gts9u/fingerprint
+%{_prefix}/lib/firmware/gts9u/fingerprint/egoptbds.dat
 
 %changelog
-* Thu Dec 24 2026 Galaxy Tab S9+ port - 1.0
-- No egoptbds.dat: libfprint starts an empty optical blob every session,
-  which is also exactly what this file was.
-
 * Tue Dec 22 2026 Galaxy Tab S9+ port - 1.0
 - egoptbds.dat (an SM-X810's optical BDS blob) as the provisioning fallback.
 

@@ -89,11 +89,9 @@
 #define EL721_WINDOW_TYPE_SYSFS "/sys/class/lcd/panel/window_type"
 #define CONTROL_BOOTSTRAP 76U
 #define CONTROL_BOOTSTRAP_RESPONSE 1024U
-/* The optical background blob (One UI's egoptbds.dat).  One UI's
- * libsfp_sensor.so loads a saved one with operation 81 (load_bds()) and reads
- * it back with 82 at session close (update_bds()); 81 without data starts an
- * empty one.  See el721_qtee_start_bds() for why this driver only does that. */
-#define CONTROL_LOAD_BDS 81U
+#define CONTROL_RESET_BDS 81U
+#define CONTROL_LOAD_BDS 82U
+#define EL721_BDS_MAX_CHUNK 3U
 #define CONTROL_CPU_IDLE 83U
 /* Operation 88 looks the running board up in the TA's model table and builds
  * the matcher configuration.  Operation 90 only stores the table index, so
@@ -101,6 +99,8 @@
 #define CONTROL_SELECT_MODEL 88U
 #define EL721_MODEL "X916"
 #define EL721_MODEL_FIELD 10U
+#define EL721_BDS_MAX (4U * 1024U * 1024U)
+#define EL721_BDS_CHUNK 0x3000U
 #define ENROLL_INIT_SIZE 0x178U
 #define ENROLL_INIT_OUT_SIZE 0xcU
 #define ENROLL_DO_OUT_SIZE EL721_ENROLL_OUTPUT_SIZE
@@ -206,7 +206,7 @@ el721_qtee_error_quark (void)
 }
 
 static guint32 el721_probe_u32 (const gchar *name, guint32 fallback);
-static gboolean el721_qtee_start_bds (El721Qtee *session, GError **error);
+static gboolean el721_qtee_load_bds (El721Qtee *session, GError **error);
 static gboolean el721_qtee_restore_hwvault (El721Qtee *session, GError **error);
 
 static void
@@ -2424,19 +2424,51 @@ el721_qtee_set_active_group (El721Qtee *session,
                                   NULL, 0, NULL, TRUE, error);
 }
 
-/* Every session starts with an empty optical blob, which is what this driver
- * always did in effect: it used to send a file with operation 82, which is
- * One UI's read-back and ignores its input.  Loading a saved blob with 81, as
- * One UI does, was tried on the tablet (2026-12-24) and made enrolment much
- * worse: with any loaded blob, even one byte-identical to the TA's own empty
- * one, the TA flags every capture step (0x88000000), skips step 6 and answers
- * BAD_QUALITY (39) to most captures (5 of 45 accepted), while an empty start
- * accepted 17 of 28 and completed.  So no file is read or written. */
 static gboolean
-el721_qtee_start_bds (El721Qtee *session, GError **error)
+el721_qtee_load_bds (El721Qtee *session, GError **error)
 {
-  return el721_qtee_control (session, CONTROL_LOAD_BDS, 0, NULL, 0, TRUE,
-                             error);
+  g_autofree gchar *bds = NULL;
+  gsize bds_size = 0;
+  gsize offset = 0;
+  guint32 chunk_index = 0;
+
+  if (!load_runtime_file (session, "egoptbds.dat", EL721_BDS_MAX,
+                          &bds, &bds_size, error))
+    return FALSE;
+
+  /* Keep this sequence as it is (tested 2026-12-24).  One UI's
+   * libsfp_sensor.so actually uses 81 to load a saved blob (load_bds(), the
+   * chunk index in the scalar, an empty 81 starting an empty blob) and 82 to
+   * read it back at session close (update_bds(), no input), so the names
+   * here are not what the operations mean.  But on the tablet, enrolment
+   * with this exact sequence (an empty 81, then 82 carrying egoptbds.dat)
+   * beat both alternatives: loading the blob with 81 as One UI does made the
+   * TA flag every capture step and answer BAD_QUALITY to most captures (5 of
+   * 45 accepted), and an empty 81 alone was also clearly worse.  The file
+   * itself is the TA's own empty blob, the same on every unit. */
+  if (!el721_qtee_control (session, CONTROL_RESET_BDS, 0, NULL, 0, TRUE,
+                           error))
+    return FALSE;
+  while (offset < bds_size)
+    {
+      gsize chunk_size = MIN ((gsize) CONTROL_DATA_MAX, bds_size - offset);
+
+      if (chunk_index > EL721_BDS_MAX_CHUNK)
+        {
+          g_set_error_literal (error, EL721_ERROR, 1,
+                               "the optical blob needs more chunks than the "
+                               "TA accepts");
+          return FALSE;
+        }
+      if (!el721_qtee_control (session, CONTROL_LOAD_BDS, chunk_index,
+                               (const guint8 *) bds + offset, chunk_size,
+                               TRUE, error))
+        return FALSE;
+      offset += chunk_size;
+      chunk_index++;
+    }
+
+  return TRUE;
 }
 
 gboolean
@@ -2458,7 +2490,7 @@ el721_qtee_prepare (El721Qtee *session, GError **error)
 
   /* Probe: One UI's common_prepare() loads the optical blob around the
    * Prepare command; try the other order too. */
-  if (g_getenv ("EL721_BDS_FIRST") && !el721_qtee_start_bds (session, error))
+  if (g_getenv ("EL721_BDS_FIRST") && !el721_qtee_load_bds (session, error))
     return FALSE;
   memset (body, 0, PREPARE_SIZE);
   put_u32 (body, 0, CMD_PREPARE);
@@ -2561,8 +2593,8 @@ el721_qtee_prepare (El721Qtee *session, GError **error)
       return FALSE;
   }
 model_done:
-  g_debug ("init: starting an empty optical blob");
-  return el721_qtee_start_bds (session, error);
+  g_debug ("init: uploading the optical blob");
+  return el721_qtee_load_bds (session, error);
 }
 
 /* The command-specific calls below use a two-pass body helper. */
