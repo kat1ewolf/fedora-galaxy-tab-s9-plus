@@ -1,8 +1,10 @@
 # Fedora's gnome-settings-daemon 51.1 (51.1-2.fc45, its packaging unchanged)
-# with one patch for the Galaxy Tab S9+: automatic brightness follows a dark
-# room (0 lux), converges on a steady reading, and survives iio-sensor-proxy
-# restarting at every resume.  Epoch 1 so Fedora's builds never replace it;
-# rebase on Fedora's spec for its updates.
+# with two patches for the Galaxy Tab S9+: automatic brightness follows a
+# dark room (0 lux) and survives iio-sensor-proxy restarting at every
+# resume, and it reacts the way Android's does (dead band, debounce, a
+# log(lux) curve and a slow ramp) instead of following every reading.
+# Epoch 1 so Fedora's builds never replace it; rebase on Fedora's spec for
+# its updates.
 #
 # gnome-srpm-macros is not in the build container when the spec is parsed,
 # so its version macros are spelled out and %%gnome_check_version is dropped.
@@ -22,7 +24,7 @@
 Name:           gnome-settings-daemon
 Epoch:          1
 Version:        51.1
-Release:        2.gts9p1%{?dist}
+Release:        2.gts9p2%{?dist}
 Summary:        The daemon sharing settings from GNOME to GTK+/KDE applications
 
 License:        GPL-2.0-or-later AND LGPL-2.1-or-later
@@ -38,6 +40,9 @@ Source100:    	org.gnome.settings-daemon.plugins.power.gschema.override
 # Ambient light: 0 lux in a dark room, a steady reading, and the sensor
 # service restarting (packaging/gnome-settings-daemon).
 Patch0:         gsd-power-ambient-dark-and-sensor-restart.patch
+# Automatic brightness the way Android does it: a dead band, a debounce, a
+# fixed log(lux) curve and a slow ramp, so a shadow does not move the panel.
+Patch1:         gsd-power-ambient-android-style.patch
 
 BuildRequires:  gcc
 BuildRequires:  gettext
@@ -212,6 +217,12 @@ cp %{SOURCE1} %{SOURCE100} $RPM_BUILD_ROOT%{_datadir}/glib-2.0/schemas
 %endif
 
 %changelog
+* Wed Dec 23 2026 Galaxy Tab S9+ port - 1:51.1-2.gts9p2
+- gsd-power-ambient-android-style.patch: the light level is sampled every
+  250 ms and averaged over 2 s and 10 s; the ambient level moves only past
+  +10 %/-20 % held for 4 s; the target follows a fixed log(lux) curve and
+  ramps at 25 %/s up and 20 %/s down.
+
 * Wed Dec 23 2026 Galaxy Tab S9+ port - 1:51.1-2.gts9p1
 - Fedora's 51.1-2 with gsd-power-ambient-dark-and-sensor-restart.patch:
   0 lux is a reading, the moving average converges on a steady reading,
