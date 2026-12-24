@@ -166,7 +166,10 @@ def import_inbox():
             print(f"gts9p-fingerprint-calibration: Android's file refused: {error}",
                   file=sys.stderr, flush=True)
         shutil.rmtree(INBOX, ignore_errors=True)
-    return refresh_status()
+    status = refresh_status()
+    # Android leaves its own SELinux labels on what it writes.
+    best_effort(["restorecon", "-R", "-i", str(OWN)])
+    return status
 
 
 def main(argv):

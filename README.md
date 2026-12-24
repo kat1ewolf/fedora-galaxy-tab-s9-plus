@@ -109,6 +109,23 @@ use the same installation ZIP; dual boot first splits the storage.
 4. **TWRP for the S9+** (`gts9p`): the `TWRP-gts9p-V2` release of
    [rainbowdashh's device tree](https://github.com/rainbowdashh/android_device_samsung_gts9p/releases),
    as an Odin tar for the AP slot.
+5. **Save this tablet's fingerprint data** (recommended). The fingerprint
+   reader works best with this tablet's own `egoptbds.dat`, which One UI
+   keeps in its encrypted data. Installing Fedora erases that data, and
+   Fedora then uses a generic copy from another S9+. To keep yours:
+   1. In One UI, with Magisk installed, install the
+      [Galaxy Companion Dualboot APK](https://github.com/kat1ewolf/galaxy-companion/releases/latest)
+      and grant it root. It works even before Fedora is installed.
+   2. Under **Fingerprint**, tap **Copy to internal storage**. If it says the
+      file isn't found, register a fingerprint in One UI's settings first.
+   3. Copy `egoptbds.dat` from the top of the internal storage to your
+      computer (USB file transfer, or `adb pull /sdcard/egoptbds.dat`).
+      Keep the name `egoptbds.dat`.
+
+   After installing, open Galaxy Companion → **Fingerprint**, tap **Choose
+   file…** and pick the saved file. With dual boot you can skip this: the
+   Dualboot app copies Android's file to Fedora by itself the first time it
+   runs after Fedora is installed, and Fedora uses it from its next start.
 
 ### Flash TWRP and vbmeta
 
@@ -159,7 +176,11 @@ Magisk app again, then:
 
 - install `gts9p-keep-twrp.zip` from Magisk → Modules → Install from
   storage, so that One UI stops replacing TWRP;
-- install the Galaxy Companion Dualboot APK and grant it root.
+- install the Galaxy Companion Dualboot APK and grant it root. It also
+  copies this tablet's fingerprint data to Fedora once (see its
+  **Fingerprint** section). Formatting Android's data removes the file, so
+  register a fingerprint in One UI first, or choose the file you saved in
+  Galaxy Companion → Fingerprint.
 
 ### The first boot
 
