@@ -4198,3 +4198,44 @@ Fedora's sources file) and reproduces the edited file. **Not compiled** (no
 toolchain on the tablet), not installed, not physically tested. Pending:
 `scripts/build-rpms.sh gnome-settings-daemon`, install, then dark room /
 light / covered with the slider at mid, and the same after a sleep.
+
+## 2026-12-23: low-power checks, background wakeups, Wi-Fi latency, touch sensitivity (kernel 976)
+
+- UFS: already as Qualcomm's own: runtime suspend to SLEEP + HIBERN8
+  (rpm_lvl 3), system sleep to power-down + link off (spm_lvl 5), clock
+  gating 150 ms, auto-hibernate 150 ms. Auto-hibernate at 5 ms measured the
+  same (562/539 against 575/541 mW, display off), so nothing changed.
+- Bluetooth UART: the controller's in-band sleep works (votes off 91 % of
+  the time). The host still keeps its UART clock: `hci_qca`'s
+  `__serial_clock_off()` is an empty stub, and gating the clock would need
+  the RX line as a wake interrupt (Android's msm_geni_serial has one,
+  mainline not). Not done: Wi-Fi holds CX awake anyway.
+- GPU IFPC: mainline enables it for X1-85 and A750 (`a750_ifpc_reglist`),
+  not the A740 (no quirk, no list). With the screen idle the GPU is in
+  slumber already, so only rendering would gain; using another GPU's list is
+  a guess that risks hangs. Not done.
+- Background wakeups. WirePlumber/libcamera: one camera scan per session
+  start, none at resume (1 per boot over boots with 1-7 sleeps); the three
+  camera relays, localsearch and gnome-software used 0-1 CPU ticks a minute
+  with the display off. The real ones (dbus-monitor):
+  - galaxy-companion-hardware subscribed and unsubscribed three dconf signals
+    twice a second (new GSettings objects for the flashlight's stored level
+    in every API refresh) and asked for the pairing service's owner every
+    second (a new proxy per sample): both kept now.
+  - galaxy-companion-spen-pairing fetched BlueZ's object tree every 2 s,
+    screen on or off: cached, dropped on BlueZ's change signals.
+  - ubuntu-gts9u-fingerprint-ui listens to every NameOwnerChanged on the
+    system bus; small, left.
+- Wi-Fi latency is 802.11 power save: frames for the tablet wait for the
+  next beacon. Pings every 250 ms: 169 ms average (up to 1037 ms) with power
+  save, 14 ms without, but without costs ~350 mW with the display on.
+  `ath11k-ps-timeout` adds `ath11k.ps_timeout_ms` (the firmware's inactivity
+  time; 0 keeps one beacon interval): 200 ms 75 ms, 500 ms 36 ms (+~20 mW),
+  1000 ms 27 ms (+~110 mW). gts9p-device sets 500.
+- Touch sensitivity: the stock module's `glove_mode` (Android's Touch
+  sensitivity) sets BIT(3) of the touch function mask, sent as 0x30 + u16;
+  the stock driver starts from 0x61 (`fts_probe`). Its `sensitivity_mode` is
+  a factory measurement and there is no threshold setter, so on/off.
+  `stm_fts1ba90a.high_sensitivity`, sent at start, after low-power mode and
+  when scanning restarts (the driver now sends 0x61 as the stock one does);
+  Galaxy Companion's System page has the switch.
