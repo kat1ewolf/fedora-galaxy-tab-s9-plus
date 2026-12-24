@@ -274,6 +274,10 @@ apply_unless 'drv_idle_test' \
 # gts9p-wifi-recover then rebinds ath11k), instead of Wi-Fi dead until reboot.
 apply_unless 'drv_test_relink' \
 	drivers/pci/controller/dwc/pcie-qcom.c pcie-qcom-drv-relink.patch
+# Wi-Fi power save: how long the radio stays awake after traffic
+# (ath11k.ps_timeout_ms; 0 keeps one beacon interval).
+apply_unless 'ps_timeout_ms' \
+	drivers/net/wireless/ath/ath11k/mac.c ath11k-ps-timeout.patch
 bash "$repo/scripts/stage-ufs-resume-experiment.sh" "$kernel_tree"
 bash "$repo/scripts/stage-gpu-recovery-experiment.sh" "$kernel_tree"
 apply_unless 'Late-created SM-X910 DSP endpoints' \

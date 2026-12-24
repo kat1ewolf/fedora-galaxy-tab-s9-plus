@@ -124,6 +124,9 @@ struct fts_ts {
 	struct completion resumed;
 	bool lowpower;
 
+	/* high_sensitivity changed: send the touch function mask */
+	struct work_struct function_work;
+
 	/* display off while awake, see fts_panel_disabling() */
 	struct drm_panel_follower follower;
 	bool panel_off;
@@ -218,6 +221,8 @@ static int fts_set_scan(struct fts_ts *ts, bool on)
 	return fts_write(ts, cmd, sizeof(cmd));
 }
 
+static int fts_write_functions(struct fts_ts *ts);
+
 static int fts_start(struct fts_ts *ts)
 {
 	struct device *dev = &ts->client->dev;
@@ -243,8 +248,61 @@ static int fts_start(struct fts_ts *ts)
 	if (ret)
 		return ret;
 
+	fts_write_functions(ts);
 	return fts_set_scan(ts, true);
 }
+
+/*
+ * Touch functions (stock fts_set_touch_function: 0x30 + a 16-bit mask, little
+ * endian).  The stock driver sets 0x61 at probe; Android's "Touch
+ * sensitivity" switch (sec_cmd glove_mode, for screen protectors and gloves)
+ * adds BIT(3).  This driver used to leave the controller's power-on mask.
+ */
+#define FTS_CMD_SET_FUNCTION		0x30
+#define FTS_FUNCTION_DEFAULT		0x0061
+#define FTS_FUNCTION_GLOVE		BIT(3)
+
+static struct fts_ts *fts_instance;
+static bool high_sensitivity;
+
+static int fts_write_functions(struct fts_ts *ts)
+{
+	u16 mask = FTS_FUNCTION_DEFAULT |
+		   (READ_ONCE(high_sensitivity) ? FTS_FUNCTION_GLOVE : 0);
+	const u8 buf[] = { FTS_CMD_SET_FUNCTION, mask & 0xff, mask >> 8 };
+	int ret = fts_write(ts, buf, sizeof(buf));
+
+	if (ret)
+		dev_warn(&ts->client->dev, "cannot set touch functions %#x: %d\n", mask, ret);
+	return ret;
+}
+
+static void fts_function_work(struct work_struct *work)
+{
+	struct fts_ts *ts = container_of(work, struct fts_ts, function_work);
+
+	/* asleep or powered off: sent again when it starts scanning */
+	if (!ts->powered_off && !READ_ONCE(ts->lowpower) && !ts->scan_off)
+		fts_write_functions(ts);
+}
+
+static int high_sensitivity_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_bool(val, kp);
+	struct fts_ts *ts = READ_ONCE(fts_instance);
+
+	if (!ret && ts)
+		schedule_work(&ts->function_work);
+	return ret;
+}
+
+static const struct kernel_param_ops high_sensitivity_ops = {
+	.set = high_sensitivity_set,
+	.get = param_get_bool,
+};
+module_param_cb(high_sensitivity, &high_sensitivity_ops, &high_sensitivity, 0644);
+MODULE_PARM_DESC(high_sensitivity,
+		 "Increased touch sensitivity, for screen protectors and gloves (Android's Touch sensitivity)");
 
 /* True when this contact belongs to the fingerprint target. */
 static bool fts_fod_filter(struct fts_ts *ts, unsigned int tid,
@@ -480,6 +538,8 @@ static void fts_power_off(void *data)
 {
 	struct fts_ts *ts = data;
 
+	WRITE_ONCE(fts_instance, NULL);
+	cancel_work_sync(&ts->function_work);
 	cancel_work_sync(&ts->resume_work);
 	if (!ts->powered_off)
 		regulator_bulk_disable(ARRAY_SIZE(ts->supplies), ts->supplies);
@@ -567,6 +627,8 @@ static void fts_leave_lowpower(struct fts_ts *ts)
 	WRITE_ONCE(ts->lowpower, false);
 	complete_all(&ts->resumed);
 	ret = fts_set_opmode(ts, FTS_OPMODE_NORMAL);
+	if (!ret)
+		fts_write_functions(ts);
 	if (!ret)
 		ret = fts_set_scan(ts, true);
 	if (ret)
@@ -740,6 +802,7 @@ static int fts_panel_enabled(struct drm_panel_follower *follower)
 		fts_leave_lowpower(ts);
 	if (ts->scan_off) {
 		ts->scan_off = false;
+		fts_write_functions(ts);
 		if (fts_set_scan(ts, true))
 			dev_warn(&ts->client->dev, "cannot restart scanning\n");
 	}
@@ -763,6 +826,7 @@ static int fts_probe(struct i2c_client *client)
 	ts->client = client;
 	mutex_init(&ts->fod_lock);
 	INIT_WORK(&ts->resume_work, fts_resume_work);
+	INIT_WORK(&ts->function_work, fts_function_work);
 	init_completion(&ts->resumed);
 	complete_all(&ts->resumed);
 	i2c_set_clientdata(client, ts);
@@ -825,7 +889,10 @@ static int fts_probe(struct i2c_client *client)
 			return dev_err_probe(dev, ret, "cannot follow the panel\n");
 	}
 
-	return input_register_device(ts->input);
+	ret = input_register_device(ts->input);
+	if (!ret)
+		WRITE_ONCE(fts_instance, ts);
+	return ret;
 }
 
 static const struct of_device_id fts_of_match[] = {
