@@ -1180,10 +1180,22 @@ static DEVICE_ATTR_RW(fod_circle);
 static DEVICE_ATTR_RO(fod_ready);
 static DEVICE_ATTR_RO(fod_brightness);
 static DEVICE_ATTR_RO(cell_id);
-static DEVICE_ATTR_ADMIN_RW(panel_refresh);
+/* readable by everyone (Galaxy Companion's developer page), set by root */
+static DEVICE_ATTR(panel_refresh, 0644, panel_refresh_show, panel_refresh_store);
+
+/* The DDIC's drive: 120 (frames repeated below 120 Hz) or 60 (its 60 Hz drive). */
+static ssize_t panel_drive_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct ana38407 *ctx = ana38407_from_bl_dev(dev);
+
+	return sysfs_emit(buf, "%u\n", ctx->ns ? 60 : 120);
+}
+static DEVICE_ATTR_RO(panel_drive);
 
 static struct attribute *ana38407_bl_attrs[] = {
 	&dev_attr_panel_refresh.attr,
+	&dev_attr_panel_drive.attr,
 	&dev_attr_fod_mode.attr,
 	&dev_attr_fod_circle.attr,
 	&dev_attr_fod_ready.attr,
