@@ -32,6 +32,7 @@ enable ubuntu-gts9u-sensor-registry.service
 enable ubuntu-gts9u-sensors-resume.service
 enable ubuntu-gts9u-fingerprint-provision.service
 enable ubuntu-gts9u-fingerprint-secure.service
+enable gts9p-fingerprint-calibration.service
 enable ubuntu-gts9u-fingerprint-ui.service
 enable ubuntu-gts9u-camera-relays.service
 enable gts9p-braun.service

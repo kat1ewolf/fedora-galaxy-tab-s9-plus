@@ -58,6 +58,9 @@ MANIFEST = STATE / 'runtime.sha256'
 PROVENANCE = STATE / 'provenance.json'
 LEGACY_RUNTIME = Path('/var/lib/ubuntu-gts9u/android-secnvm-root')
 PACKAGED_FIRMWARE = Path('/usr/lib/firmware/gts9u/fingerprint')
+# This unit's own egoptbds.dat, imported from Android or picked by the owner
+# (gts9p-fingerprint-calibration): preferred to the packaged generic one.
+OWNER_OPTICAL = Path('/var/lib/gts9p-fingerprint/egoptbds.dat')
 PACKAGED_LIBS = Path('/usr/lib/ubuntu-gts9u/fingerprint')
 PACKAGED_SHIM = PACKAGED_LIBS / 'liblog_capture.so'
 # The platform device the driver publishes; a constant so the bench can point
@@ -522,6 +525,11 @@ def collect_firmware(stage, report):
     if calibrated is None:
         raise ProvisionError('neither %s has %s; this unit cannot be calibrated from itself'
                              % (' nor '.join(EFS_PARTITIONS), EFS_CALIBRATION))
+    if not (firmware / 'egoptbds.dat').exists() and OWNER_OPTICAL.is_file():
+        copy_into(OWNER_OPTICAL, firmware / 'egoptbds.dat', 0o600)
+        check_size(firmware / 'egoptbds.dat', OPTICAL_MAX, 'egoptbds.dat')
+        report['sources']['egoptbds.dat'] = {'from': 'override:' + str(OWNER_OPTICAL),
+                                             'sha256': sha256(firmware / 'egoptbds.dat')}
     if not (firmware / 'egoptbds.dat').exists():
         packaged = PACKAGED_FIRMWARE / 'egoptbds.dat'
         if not packaged.is_file():
